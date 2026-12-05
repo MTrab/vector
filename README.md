@@ -42,22 +42,15 @@ You can use either of these modes:
 
 ## Installation
 
-### ~~Option 1: HACS (recommended)~~
+### Marketplace (Home Assistant 2026.11 or newer)
 
-1. ~~Open HACS in Home Assistant.~~
-2. ~~Add this repository as a custom repository (category: Integration).~~
-3. ~~Install `Vector`.~~
-4. ~~Restart Home Assistant.~~
+[![Open Vector in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=MTrab&repository=vector&category=integration)
 
-### Option 2: HACS via custom repository
+1. Open Vector using the button above, or go to **Settings > Marketplace > Add from link** and enter `https://github.com/MTrab/vector`.
+2. If prompted, sign in to GitHub and confirm adding the repository.
+3. Select **Install** and follow the setup prompt.
 
-1. Open HACS in Home Assistant.
-2. Go to the custom repositories section.
-3. Add `https://github.com/MTrab/vector` as category `Integration`.
-4. Find and install `Vector` in HACS.
-5. Restart Home Assistant.
-
-### Option 3: Manual file copy
+### Manual file copy
 
 1. Copy `custom_components/vector` into your Home Assistant `custom_components` directory.
 2. Restart Home Assistant.
