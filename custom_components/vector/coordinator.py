@@ -461,8 +461,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                             timeout=_STREAM_READ_TIMEOUT_SECONDS,
                         )
                     except TimeoutError:
-                        # No robot_state event within the window; keep listening.
-                        continue
+                        # Cancelling a pending read also cancels the gRPC call,
+                        # so open a new stream instead of reading this one again.
+                        break
                     if event_response is None or not event_response.HasField("event"):
                         continue
 
