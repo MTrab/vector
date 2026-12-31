@@ -15,12 +15,16 @@ from pyddlvector.messaging import protocol
 
 from custom_components.vector.coordinator import VectorCoordinator
 from custom_components.vector.select import VectorPreferenceSelect, async_setup_entry
+from custom_components.vector.text import VectorPreferenceText
+from custom_components.vector.text import async_setup_entry as async_setup_text
 
 _PAYLOAD = {
     "locale": "en-GB",
     "clock_24_hour": False,
     "temp_is_fahrenheit": True,
     "button_wakeword": 0,
+    "default_location": "San Francisco, California",
+    "time_zone": "Europe/London",
 }
 
 
@@ -35,7 +39,7 @@ def _response() -> protocol.PullJdocsResponse:
     )
 
 
-async def _platform():
+async def _platform(*, text: bool = False):
     entry = SimpleNamespace(entry_id="entry", data={}, options={})
     with patch("homeassistant.helpers.frame.report_usage"):
         vector = VectorCoordinator(Mock(), entry)
@@ -47,14 +51,16 @@ async def _platform():
     vector.async_set_updated_data = Mock()
     entry.runtime_data = {"coordinator": vector}
     entities = []
-    await async_setup_entry(Mock(), entry, entities.extend)
+    setup = async_setup_text if text else async_setup_entry
+    entity_type = VectorPreferenceText if text else VectorPreferenceSelect
+    await setup(Mock(), entry, entities.extend)
     return (
         vector,
         client,
         {
             entity.translation_key: entity
             for entity in entities
-            if isinstance(entity, VectorPreferenceSelect)
+            if isinstance(entity, entity_type)
         },
     )
 
@@ -137,5 +143,97 @@ def test_preference_read_and_write_are_serialized() -> None:
         finish_read.set()
         await asyncio.gather(read, write)
         assert entities["locale"].current_option == "en_us"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("field", "initial", "selected"),
+    [
+        ("default_location", "San Francisco, California", "Copenhagen, Denmark"),
+        ("time_zone", "Europe/London", "Europe/Copenhagen"),
+    ],
+)
+def test_text_preferences_read_and_write_through_platform(
+    field, initial, selected
+) -> None:
+    async def run():
+        vector, client, entities = await _platform(text=True)
+        assert len(entities) == 2
+        entity = entities[field]
+        assert entity.entity_registry_enabled_default is False
+        assert entity.unique_id == f"entry_{field}"
+        assert entity.native_min == 1
+        client.rpc.return_value = _response()
+        await vector._async_read_robot_preferences()
+        assert entity.native_value == initial
+
+        client.rpc.return_value = protocol.UpdateSettingsResponse(
+            code=protocol.SETTINGS_ACCEPTED,
+        )
+        await entity.async_set_value(f" {selected} ")
+        assert entity.native_value == selected
+        assert entity.state == selected
+        method, request = client.rpc.await_args.args
+        assert method == "UpdateSettings"
+        assert request.settings.HasField(field)
+        assert getattr(request.settings, field) == selected
+        assert len(request.settings.ListFields()) == 1
+        vector.async_set_updated_data.assert_called_once_with(None)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("field", ["default_location", "time_zone"])
+@pytest.mark.parametrize("invalid", ["", "  ", "x" * 256])
+def test_invalid_text_preferences_do_not_write(field, invalid) -> None:
+    async def run():
+        vector, client, entities = await _platform(text=True)
+        client.rpc.return_value = _response()
+        await vector._async_read_robot_preferences()
+        entity = entities[field]
+        with pytest.raises(ValueError):
+            await entity.async_set_value(invalid)
+        assert entity.native_value == _PAYLOAD[field]
+        assert client.rpc.await_count == 1
+        vector.async_set_updated_data.assert_not_called()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("field", ["default_location", "time_zone"])
+def test_failed_text_preference_write_keeps_previous_state(field) -> None:
+    async def run():
+        vector, client, entities = await _platform(text=True)
+        client.rpc.return_value = _response()
+        await vector._async_read_robot_preferences()
+        entity = entities[field]
+        client.rpc.return_value = protocol.UpdateSettingsResponse(
+            status=protocol.ResponseStatus(code=protocol.ResponseStatus.NOT_FOUND)
+        )
+        with pytest.raises(pyddlvector.VectorProtocolError):
+            await entity.async_set_value("Some value")
+        assert entity.native_value == _PAYLOAD[field]
+        vector.async_set_updated_data.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_overlong_text_preference_reads_as_unknown() -> None:
+    async def run():
+        vector, client, entities = await _platform(text=True)
+        client.rpc.return_value = protocol.PullJdocsResponse(
+            named_jdocs=[
+                protocol.NamedJdoc(
+                    jdoc_type=protocol.ROBOT_SETTINGS,
+                    doc=protocol.Jdoc(
+                        json_doc=json.dumps({"default_location": "x" * 256})
+                    ),
+                )
+            ]
+        )
+        await vector._async_read_robot_preferences()
+        assert entities["default_location"].native_value is None
+        assert entities["time_zone"].native_value is None
 
     asyncio.run(run())

@@ -8,6 +8,7 @@ DOMAIN = "vector"
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
     Platform.SELECT,
+    Platform.TEXT,
     Platform.BUTTON,
     Platform.CAMERA,
 ]
@@ -55,6 +56,9 @@ ROBOT_PREFERENCE_OPTIONS: dict[str, tuple[str, dict[str, str | bool | int]]] = {
     "temperature_unit": ("temp_is_fahrenheit", {"celsius": False, "fahrenheit": True}),
     "button_action": ("button_wakeword", {"hey_vector": 0, "alexa": 1}),
 }
+
+
+ROBOT_PREFERENCE_TEXT_FIELDS: tuple[str, ...] = ("default_location", "time_zone")
 
 
 QUICK_ACTION_INTENTS: dict[str, str] = {
