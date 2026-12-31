@@ -15,6 +15,7 @@ After setup, Home Assistant can expose data from Vector, including:
 - Stimulation data (disabled by default)
 - Master volume control (disabled by default)
 - Eye color preset control (disabled by default)
+- Locale, time format, temperature unit and button action (disabled by default; Alexa and available locales depend on robot firmware)
 - Quick actions as buttons (sleep, go home, explore, listen for a beat, fetch cube)
 - Vision camera entity (disabled by default)
 - Nav map camera entity (disabled by default)

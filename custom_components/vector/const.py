@@ -38,6 +38,25 @@ MASTER_VOLUME_OPTIONS: tuple[str, ...] = (
     "high",
 )
 
+# RobotSettingsConfig fields and options exposed by the select platform.
+ROBOT_PREFERENCE_OPTIONS: dict[str, tuple[str, dict[str, str | bool | int]]] = {
+    "locale": (
+        "locale",
+        {
+            "en_us": "en-US",
+            "en_gb": "en-GB",
+            "en_au": "en-AU",
+            "de_de": "de-DE",
+            "fr_fr": "fr-FR",
+            "ja_jp": "ja-JP",
+        },
+    ),
+    "time_format": ("clock_24_hour", {"12_hour": False, "24_hour": True}),
+    "temperature_unit": ("temp_is_fahrenheit", {"celsius": False, "fahrenheit": True}),
+    "button_action": ("button_wakeword", {"hey_vector": 0, "alexa": 1}),
+}
+
+
 QUICK_ACTION_INTENTS: dict[str, str] = {
     "sleep": "intent_system_sleep",
     "go_home": "intent_system_charger",

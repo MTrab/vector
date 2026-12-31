@@ -49,6 +49,38 @@
           "other_green": "Other Green",
           "custom": "Custom ..."
         }
+      },
+      "locale": {
+        "name": "Locale",
+        "state": {
+          "en_us": "English (US)",
+          "en_gb": "English (UK)",
+          "en_au": "English (Australia)",
+          "de_de": "German",
+          "fr_fr": "French",
+          "ja_jp": "Japanese"
+        }
+      },
+      "time_format": {
+        "name": "Time format",
+        "state": {
+          "12_hour": "12 hour",
+          "24_hour": "24 hour"
+        }
+      },
+      "temperature_unit": {
+        "name": "Temperature unit",
+        "state": {
+          "celsius": "Celsius",
+          "fahrenheit": "Fahrenheit"
+        }
+      },
+      "button_action": {
+        "name": "Button action",
+        "state": {
+          "hey_vector": "Hey Vector",
+          "alexa": "Alexa"
+        }
       }
     },
     "sensor": {
