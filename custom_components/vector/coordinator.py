@@ -19,10 +19,11 @@ from .const import (
     CONF_HOST,
     CONF_ROBOT_NAME,
     CONF_SERIAL,
-    EYE_COLOR_PRESET_OPTIONS,
     EXCLUDED_ACTIVITY_STATUS_FLAGS,
+    EYE_COLOR_PRESET_OPTIONS,
     MASTER_VOLUME_OPTIONS,
     QUICK_ACTION_INTENTS,
+    ROBOT_PREFERENCE_OPTIONS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -85,6 +86,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self.seconds_petted: int | None = None
         self.distance_moved_cm: int | None = None
         self.master_volume: str | None = None
+        self.robot_preferences: dict[str, str | None] = {}
         self.eye_color_preset: str | None = None
         self.eye_color_custom_enabled: bool = False
         self.eye_color_custom_hue: float | None = None
@@ -187,6 +189,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 if isinstance(custom_saturation, (int, float))
                 else None
             )
+        await self._async_read_robot_preferences()
         self._initial_refresh_complete = True
 
     async def async_validate_connection(self) -> None:
@@ -633,6 +636,45 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         except Exception as err:
             _LOGGER.debug("Failed to read eye color: %s", err)
             return None
+
+    async def _async_read_robot_preferences(self) -> None:
+        if self._pyddlvector is None or self._client is None:
+            return
+
+        async with self._settings_lock:
+            try:
+                preferences = await self._pyddlvector.fetch_robot_preferences(
+                    self._client, timeout=_DEFAULT_TIMEOUT_SECONDS
+                )
+            except self._pyddlvector.VectorError as err:
+                _LOGGER.debug("Failed to read robot preferences: %s", err)
+                return
+
+            for key, (field, options) in ROBOT_PREFERENCE_OPTIONS.items():
+                value = getattr(preferences, field)
+                self.robot_preferences[key] = next(
+                    (option for option, raw in options.items() if raw == value), None
+                )
+
+    async def async_set_robot_preference(self, key: str, option: str) -> None:
+        """Write one robot preference and publish it after acceptance."""
+        field, options = ROBOT_PREFERENCE_OPTIONS[key]
+        if option not in options:
+            raise ValueError(f"Unsupported {key} option: {option}")
+
+        async def _apply() -> None:
+            async with self._settings_lock:
+                client, _ = await self._async_get_client()
+                pyddlvector, _ = await self._async_get_modules()
+                await pyddlvector.update_robot_preferences(
+                    client,
+                    timeout=_DEFAULT_TIMEOUT_SECONDS,
+                    **{field: options[option]},
+                )
+                self.robot_preferences[key] = option
+                self.async_set_updated_data(None)
+
+        await self._async_execute_with_auth_retry(f"set {key}", _apply)
 
     async def async_set_master_volume(self, value: str) -> None:
         """Update robot master volume and push state update."""
