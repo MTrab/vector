@@ -140,6 +140,14 @@
           "ready": "Ready"
         }
       }
+    },
+    "text": {
+      "default_location": {
+        "name": "Default location"
+      },
+      "time_zone": {
+        "name": "Time zone"
+      }
     }
   },
   "config": {

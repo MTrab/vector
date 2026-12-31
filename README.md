@@ -16,6 +16,7 @@ After setup, Home Assistant can expose data from Vector, including:
 - Master volume control (disabled by default)
 - Eye color preset control (disabled by default)
 - Locale, time format, temperature unit and button action (disabled by default; Alexa and available locales depend on robot firmware)
+- Default location (e.g. `San Francisco, California`) and time zone (e.g. `Europe/London`) as text entities (disabled by default)
 - Quick actions as buttons (sleep, go home, explore, listen for a beat, fetch cube)
 - Vision camera entity (disabled by default)
 - Nav map camera entity (disabled by default)

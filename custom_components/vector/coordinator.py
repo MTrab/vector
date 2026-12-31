@@ -10,7 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_PASSWORD, STATE_UNKNOWN
+from homeassistant.const import CONF_PASSWORD, MAX_LENGTH_STATE_STATE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
@@ -24,6 +24,7 @@ from .const import (
     MASTER_VOLUME_OPTIONS,
     QUICK_ACTION_INTENTS,
     ROBOT_PREFERENCE_OPTIONS,
+    ROBOT_PREFERENCE_TEXT_FIELDS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -656,11 +657,29 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                     (option for option, raw in options.items() if raw == value), None
                 )
 
-    async def async_set_robot_preference(self, key: str, option: str) -> None:
+            for field in ROBOT_PREFERENCE_TEXT_FIELDS:
+                value = getattr(preferences, field)
+                self.robot_preferences[field] = (
+                    value
+                    if value is not None and len(value) <= MAX_LENGTH_STATE_STATE
+                    else None
+                )
+
+    async def async_set_robot_preference(self, key: str, value: str) -> None:
         """Write one robot preference and publish it after acceptance."""
-        field, options = ROBOT_PREFERENCE_OPTIONS[key]
-        if option not in options:
-            raise ValueError(f"Unsupported {key} option: {option}")
+        if key in ROBOT_PREFERENCE_OPTIONS:
+            field, options = ROBOT_PREFERENCE_OPTIONS[key]
+            if value not in options:
+                raise ValueError(f"Unsupported {key} option: {value}")
+            raw_value = options[value]
+        elif key in ROBOT_PREFERENCE_TEXT_FIELDS:
+            field = key
+            value = value.strip()
+            if not value or len(value) > MAX_LENGTH_STATE_STATE:
+                raise ValueError(f"{key} must contain 1–{MAX_LENGTH_STATE_STATE} characters")
+            raw_value = value
+        else:
+            raise ValueError(f"Unsupported robot preference: {key}")
 
         async def _apply() -> None:
             async with self._settings_lock:
@@ -669,9 +688,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 await pyddlvector.update_robot_preferences(
                     client,
                     timeout=_DEFAULT_TIMEOUT_SECONDS,
-                    **{field: options[option]},
+                    **{field: raw_value},
                 )
-                self.robot_preferences[key] = option
+                self.robot_preferences[key] = value
                 self.async_set_updated_data(None)
 
         await self._async_execute_with_auth_retry(f"set {key}", _apply)
