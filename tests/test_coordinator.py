@@ -260,6 +260,79 @@ def test_event_stream_publishes_and_throttles_sightings() -> None:
     asyncio.run(run())
 
 
+def test_event_listener_reopens_stream_after_read_timeout() -> None:
+    """A quiet stream should be replaced instead of ending the listener."""
+
+    class QuietStream:
+        """Mimic a grpc.aio stream, where cancelling a read cancels the call."""
+
+        def __init__(self) -> None:
+            self.cancelled = False
+
+        async def read(self):
+            if self.cancelled:
+                raise asyncio.CancelledError
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+    async def run() -> None:
+        face_seen = asyncio.Event()
+        face = SimpleNamespace(name="Alex", face_id=1)
+        event = SimpleNamespace(
+            WhichOneof=lambda _: "robot_observed_face", robot_observed_face=face
+        )
+        response = SimpleNamespace(HasField=lambda _: True, event=event)
+
+        async def read_active():
+            if face_seen.is_set():
+                await asyncio.Event().wait()
+            return response
+
+        quiet_stream = QuietStream()
+        active_stream = Mock(read=read_active)
+        event_stream = Mock(side_effect=[quiet_stream, active_stream])
+        hass = Mock()
+        hass.async_create_background_task.side_effect = asyncio.create_task
+        with patch("homeassistant.helpers.frame.report_usage"):
+            vector = VectorCoordinator(hass, SimpleNamespace(entry_id="vector-entry"))
+        vector._async_get_client = AsyncMock(
+            return_value=(
+                SimpleNamespace(stub=SimpleNamespace(EventStream=event_stream)),
+                SimpleNamespace(
+                    protocol=SimpleNamespace(EventRequest=Mock(), BLOCK_LIGHTCUBE1=1)
+                ),
+            )
+        )
+        vector._fire_face_seen = Mock(side_effect=lambda _: face_seen.set())
+
+        with patch.object(coordinator, "_STREAM_READ_TIMEOUT_SECONDS", 0.05):
+            await vector.async_start_event_listener()
+            listener = vector._event_listener_task
+            seen = asyncio.create_task(face_seen.wait())
+            await asyncio.wait(
+                {listener, seen}, timeout=5, return_when=asyncio.FIRST_COMPLETED
+            )
+            try:
+                assert not listener.done()
+                assert face_seen.is_set()
+                assert quiet_stream.cancelled
+                assert event_stream.call_count == 2
+            finally:
+                seen.cancel()
+                listener.cancel()
+                await asyncio.gather(seen, listener, return_exceptions=True)
+
+        active_stream.cancel.assert_called_once_with()
+
+    asyncio.run(run())
+
+
 def test_derive_activity_sleeping_from_calm_power_mode() -> None:
     """Robot in calm power mode should map to sleeping."""
     robot_state = _state(status=0x400)
