@@ -1,4 +1,4 @@
-![Buy Me A Coffee](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)
+<a href="https://www.buymeacoffee.com/mtrab"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" width="170"></a>
 
 # Digital Dream Labs Vector (Anki Vector) for Home Assistant
 
