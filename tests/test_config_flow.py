@@ -14,6 +14,7 @@ from custom_components.vector.config_flow import VectorConfigFlow, VectorOptions
 from custom_components.vector.const import (
     CONF_EMAIL,
     CONF_EXPERT_MOTOR_CONTROL,
+    CONF_FACE_MANAGEMENT,
     CONF_PHOTO_MANAGEMENT,
     CONF_ROBOT_NAME,
     CONF_SERIAL,
@@ -356,6 +357,7 @@ def test_options_flow_creates_options_and_normalizes_serial() -> None:
     assert result["data"][CONF_SERIAL] == "00b2"
     assert result["data"][CONF_EXPERT_MOTOR_CONTROL] is False
     assert result["data"][CONF_PHOTO_MANAGEMENT] is False
+    assert result["data"][CONF_FACE_MANAGEMENT] is False
 
 
 def test_options_flow_rejects_incomplete_credentials() -> None:
@@ -461,6 +463,7 @@ def test_options_flow_enables_expert_motor_control_explicitly() -> None:
     assert result["type"] == "create_entry"
     assert result["data"][CONF_EXPERT_MOTOR_CONTROL] is True
     assert result["data"][CONF_PHOTO_MANAGEMENT] is False
+    assert result["data"][CONF_FACE_MANAGEMENT] is False
 
 
 def test_options_flow_enables_photo_management_explicitly() -> None:
@@ -477,3 +480,19 @@ def test_options_flow_enables_photo_management_explicitly() -> None:
     )
     assert result["type"] == "create_entry"
     assert result["data"][CONF_PHOTO_MANAGEMENT] is True
+
+
+def test_options_flow_enables_face_management_explicitly() -> None:
+    entry = SimpleNamespace(
+        entry_id="entry-1", data=_user_input(), options={}, title="Vector-ABCD"
+    )
+    flow = VectorOptionsFlow()
+    flow.hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_get_known_entry=lambda _entry_id: entry)
+    )
+    flow.handler = entry.entry_id
+    result = asyncio.run(
+        flow.async_step_init({**_user_input(), CONF_FACE_MANAGEMENT: True})
+    )
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_FACE_MANAGEMENT] is True

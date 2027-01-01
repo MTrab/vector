@@ -102,6 +102,27 @@ the correct robot and ID: deletion cannot be undone. The integration does not
 retry the deletion and refreshes the count after a successful response.
 Disabling the option stops photo polling and disables the action for that device.
 
+## Face management
+
+Enable **Face management** separately for each robot in the integration options.
+These actions are disabled by default and never poll the list or create a face sensor.
+
+- `vector.list_faces`: requires `device_id`; returns `faces` as a list of
+  `face_id` and `name` values. In an automation, use a response variable.
+- `vector.add_face`: requires `device_id`, `name` and `consent: true`.
+  Requires firmware supporting EnrollFace (v1.7 or later). Stay with the robot
+  on a clear floor; the intended person must consent and be the only face in
+  view. Enrollment is not instantaneous and may take up to 60 seconds,
+  plus a best-effort cancellation attempt on failure. Check the robot if an
+  enrollment request is interrupted.
+- `vector.rename_face`: requires `device_id`, `face_id` and `new_name`.
+- `vector.delete_face`: requires `device_id` and `face_id`.
+  Deletion is permanent; check the ID and robot before calling.
+
+Names and IDs can be personal data. Do not copy list responses to logs or
+notifications unless appropriate. No biometric images or templates are
+downloaded by these actions. Existing face-seen events are unchanged.
+
 ## Face Recognition and Cube Events
 
 Use `vector_face_seen` as an event trigger in a Home Assistant automation. Vector

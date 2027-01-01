@@ -18,20 +18,26 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .const import (
     CONF_EMAIL,
     CONF_EXPERT_MOTOR_CONTROL,
+    CONF_FACE_MANAGEMENT,
     CONF_HOST,
     CONF_PHOTO_MANAGEMENT,
     CONF_ROBOT_NAME,
     CONF_SERIAL,
     EXCLUDED_ACTIVITY_STATUS_FLAGS,
     EYE_COLOR_PRESET_OPTIONS,
+    FACE_ENROLLMENT_TIMEOUT_SECONDS,
     MASTER_VOLUME_OPTIONS,
     MOTOR_RPC_TIMEOUT_SECONDS,
     QUICK_ACTION_INTENTS,
     ROBOT_PREFERENCE_OPTIONS,
     ROBOT_PREFERENCE_TEXT_FIELDS,
+    SERVICE_ADD_FACE,
+    SERVICE_DELETE_FACE,
     SERVICE_DRIVE_WHEELS,
+    SERVICE_LIST_FACES,
     SERVICE_MOVE_HEAD,
     SERVICE_MOVE_LIFT,
+    SERVICE_RENAME_FACE,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -140,6 +146,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self._settings_lock = asyncio.Lock()
         self._photo_lock = asyncio.Lock()
         self._photo_shutdown = False
+        self._face_shutdown = False
+        self._face_task: asyncio.Task[Any] | None = None
         self._motor_behavior_lock = asyncio.Lock()
         self._motor_stop_lock = asyncio.Lock()
         self._motor_task: asyncio.Task[None] | None = None
@@ -295,6 +303,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         """Disconnect active client resources."""
         self._motor_shutdown = True
         self._photo_shutdown = True
+        self._face_shutdown = True
+        await self.async_cancel_face_command()
         await self.async_cancel_motor_command()
         # Wait for an already-dispatched photo request before disconnecting.
         async with self._photo_lock:
@@ -690,6 +700,109 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 await self._async_read_photo_ids_locked(client)
             finally:
                 self.async_update_listeners()
+
+    @property
+    def face_management_enabled(self) -> bool:
+        """Return whether explicit face management is enabled for this robot."""
+        return self.entry.options.get(CONF_FACE_MANAGEMENT) is True
+
+    async def async_run_face_command(
+        self, service: str, *, face_id: int | None = None, name: str | None = None
+    ) -> dict[str, Any] | None:
+        """Run one face request without queueing, retrying or retaining enrollment data."""
+        if not self.face_management_enabled or self._face_shutdown:
+            raise ServiceValidationError("Face management is disabled for this Vector")
+        if service == SERVICE_ADD_FACE and self._motor_stop_unacknowledged:
+            raise ServiceValidationError(
+                "Previous motor stop was not acknowledged. Check Vector before enrollment."
+            )
+        if (
+            self._motor_behavior_lock.locked()
+            or self._motor_stop_lock.locked()
+            or self._face_task is not None
+        ):
+            raise ServiceValidationError(
+                "Vector already has a face or behavior command"
+            )
+        client = self._client
+        module = self._pyddlvector
+        if client is None or module is None or not client.connected:
+            raise HomeAssistantError("Vector is not connected")
+
+        async with self._motor_behavior_lock:
+            if service == SERVICE_LIST_FACES:
+                request = module.fetch_enrolled_faces(
+                    client, timeout=_DEFAULT_TIMEOUT_SECONDS
+                )
+            elif service == SERVICE_ADD_FACE:
+                request = module.enroll_face(
+                    client, name, timeout=FACE_ENROLLMENT_TIMEOUT_SECONDS
+                )
+            elif service == SERVICE_RENAME_FACE:
+                request = module.rename_enrolled_face(
+                    client, face_id, name, timeout=_DEFAULT_TIMEOUT_SECONDS
+                )
+            elif service == SERVICE_DELETE_FACE:
+                request = module.delete_enrolled_face(
+                    client, face_id, timeout=_DEFAULT_TIMEOUT_SECONDS
+                )
+            else:
+                raise ServiceValidationError("Unsupported face management action")
+
+            task = asyncio.create_task(request)
+            self._face_task = task
+            try:
+                result = await task
+                if (
+                    not self.face_management_enabled
+                    or self._face_shutdown
+                    or client is not self._client
+                ):
+                    raise ServiceValidationError(
+                        "Face management request was cancelled"
+                    )
+                if service == SERVICE_LIST_FACES:
+                    return {
+                        "faces": [
+                            {"face_id": face.face_id, "name": face.name}
+                            for face in result
+                        ]
+                    }
+                return None
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                raise ServiceValidationError(
+                    "Face management request was cancelled"
+                ) from None
+            except HomeAssistantError:
+                raise
+            except module.VectorProtocolError as err:
+                raise ServiceValidationError(str(err)) from None
+            except Exception:  # noqa: BLE001 - avoid leaking SDK failure details.
+                # A transport error may contain sensitive robot or enrollment data.
+                raise HomeAssistantError(
+                    "Vector face management request failed. Check the robot connection and enrollment state."
+                ) from None
+            finally:
+                self._face_task = None
+
+    async def async_cancel_face_command(self) -> None:
+        """Cancel an active face request and await SDK enrollment cleanup."""
+        task = self._face_task
+        if task is None or task.done():
+            return
+        if not task.cancelling():
+            task.cancel()
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        except Exception:  # noqa: BLE001 - keep shutdown safe without leaking SDK details.
+            _LOGGER.warning(
+                "Vector face management cancellation could not be confirmed"
+            )
 
     async def _async_read_master_volume(self) -> str | None:
         if self._pyddlvector is None or self._client is None:
@@ -1480,6 +1593,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         if self.photo_ids is not None:
             self.photo_ids = None
             self.async_update_listeners()
+        await self.async_cancel_face_command()
         await self.async_cancel_motor_command()
         if clear_robot_config:
             self._robot_config = None

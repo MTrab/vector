@@ -167,3 +167,71 @@ delete_photo:
           max: 4294967295
           step: 1
           mode: box
+
+list_faces:
+  name: List enrolled faces
+  description: Return face IDs and names enrolled on the selected Vector.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector
+
+add_face:
+  name: Add enrolled face
+  description: Enroll the consenting person in front of Vector. Keep other faces out of view.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector
+    name:
+      required: true
+      selector:
+        text:
+    consent:
+      required: true
+      selector:
+        boolean:
+
+rename_face:
+  name: Rename enrolled face
+  description: Change the name of an enrolled face on the selected Vector.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector
+    face_id:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 2147483647
+          step: 1
+          mode: box
+    new_name:
+      required: true
+      selector:
+        text:
+
+delete_face:
+  name: Delete enrolled face
+  description: Permanently remove an enrolled face from the selected Vector.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector
+    face_id:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 2147483647
+          step: 1
+          mode: box

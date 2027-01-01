@@ -215,11 +215,13 @@
           "email": "Email (DDL cloud only)",
           "password": "Password (DDL cloud only)",
           "expert_motor_control": "Enable expert motor control",
-          "photo_management": "Enable photo management"
+          "photo_management": "Enable photo management",
+          "face_management": "Enable face management"
         },
         "data_description": {
           "expert_motor_control": "Allows direct physical movement. Use only while supervising Vector on a clear floor.",
-          "photo_management": "List stored photos and allow permanent deletion. No photos are downloaded."
+          "photo_management": "List stored photos and allow permanent deletion. No photos are downloaded.",
+          "face_management": "Allow explicit listing, enrollment, renaming and deletion of recognized faces. Enrollment requires the intended person’s consent."
         }
       }
     }
@@ -344,6 +346,66 @@
         "device_id": {
           "name": "Vector robot",
           "description": "The Vector device to control."
+        }
+      }
+    },
+    "list_faces": {
+      "name": "List enrolled faces",
+      "description": "Return face IDs and names enrolled on the selected Vector.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device to manage."
+        }
+      }
+    },
+    "add_face": {
+      "name": "Add enrolled face",
+      "description": "Enroll the consenting person in front of Vector. Keep other faces out of view.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device to manage."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Name to enroll."
+        },
+        "consent": {
+          "name": "Consent",
+          "description": "Confirm the intended person consents and is the only face in view."
+        }
+      }
+    },
+    "rename_face": {
+      "name": "Rename enrolled face",
+      "description": "Change the name of an enrolled face on the selected Vector.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device to manage."
+        },
+        "face_id": {
+          "name": "Face ID",
+          "description": "An ID returned by the list faces action."
+        },
+        "new_name": {
+          "name": "New name",
+          "description": "New enrolled name."
+        }
+      }
+    },
+    "delete_face": {
+      "name": "Delete enrolled face",
+      "description": "Permanently remove an enrolled face from the selected Vector.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device to manage."
+        },
+        "face_id": {
+          "name": "Face ID",
+          "description": "An ID returned by the list faces action."
         }
       }
     }
