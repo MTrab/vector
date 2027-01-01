@@ -18,6 +18,7 @@ class FakeCoordinator:
     def __init__(self, hass, entry) -> None:  # type: ignore[no-untyped-def]
         del hass
         self.expert_motor_control_enabled = entry.options.get("expert_motor_control", False)
+        self.photo_management_enabled = entry.options.get("photo_management", False)
         self.async_validate_connection = AsyncMock()
         self.async_shutdown = AsyncMock()
 

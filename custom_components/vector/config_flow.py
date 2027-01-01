@@ -21,6 +21,7 @@ from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from .const import (
     CONF_EMAIL,
     CONF_EXPERT_MOTOR_CONTROL,
+    CONF_PHOTO_MANAGEMENT,
     CONF_ROBOT_NAME,
     CONF_SERIAL,
     DOMAIN,
@@ -343,6 +344,7 @@ class VectorOptionsFlow(OptionsFlow):
             vol.Required(CONF_HOST): str,
             vol.Optional(CONF_SERIAL): str,
             vol.Optional(CONF_EXPERT_MOTOR_CONTROL, default=False): bool,
+            vol.Optional(CONF_PHOTO_MANAGEMENT, default=False): bool,
         }
         if has_credentials:
             options_schema_dict[vol.Optional(CONF_EMAIL)] = str
@@ -359,6 +361,9 @@ class VectorOptionsFlow(OptionsFlow):
                         **options,
                         CONF_EXPERT_MOTOR_CONTROL: user_input.get(
                             CONF_EXPERT_MOTOR_CONTROL, False
+                        ) is True,
+                        CONF_PHOTO_MANAGEMENT: user_input.get(
+                            CONF_PHOTO_MANAGEMENT, False
                         ) is True,
                     },
                 )

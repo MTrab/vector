@@ -26,21 +26,58 @@ async def async_setup_entry(
 ) -> None:
     """Set up Vector sensors from a config entry."""
     coordinator: VectorCoordinator = entry.runtime_data["coordinator"]
-    async_add_entities(
-        [
-            VectorCurrentActivitySensor(coordinator, entry),
-            VectorStimulationSensor(coordinator, entry),
-            VectorBatterySensor(coordinator, entry),
-            VectorOrientationRollSensor(coordinator, entry),
-            VectorOrientationPitchSensor(coordinator, entry),
-            VectorOrientationYawSensor(coordinator, entry),
-            VectorLiftHeightSensor(coordinator, entry),
-            VectorDaysAliveSensor(coordinator, entry),
-            VectorReactedToTriggerWordSensor(coordinator, entry),
-            VectorSecondsPettedSensor(coordinator, entry),
-            VectorDistanceMovedSensor(coordinator, entry),
-        ]
-    )
+    entities = [
+        VectorCurrentActivitySensor(coordinator, entry),
+        VectorStimulationSensor(coordinator, entry),
+        VectorBatterySensor(coordinator, entry),
+        VectorOrientationRollSensor(coordinator, entry),
+        VectorOrientationPitchSensor(coordinator, entry),
+        VectorOrientationYawSensor(coordinator, entry),
+        VectorLiftHeightSensor(coordinator, entry),
+        VectorDaysAliveSensor(coordinator, entry),
+        VectorReactedToTriggerWordSensor(coordinator, entry),
+        VectorSecondsPettedSensor(coordinator, entry),
+        VectorDistanceMovedSensor(coordinator, entry),
+    ]
+    if coordinator.photo_management_enabled:
+        entities.append(VectorPhotoCountSensor(coordinator, entry))
+    async_add_entities(entities)
+
+
+class VectorPhotoCountSensor(VectorEntity, SensorEntity):
+    """Count photos stored on the robot."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "photo_count"
+    _attr_icon = "mdi:image-multiple"
+
+    def __init__(self, coordinator: VectorCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_photo_count"
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available
+            and self.coordinator.photo_management_enabled
+            and self.coordinator.photo_ids is not None
+        )
+
+    @property
+    def native_value(self) -> int | None:
+        ids = self.coordinator.photo_ids
+        return (
+            len(ids)
+            if self.coordinator.photo_management_enabled and ids is not None
+            else None
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, list[int]] | None:
+        ids = self.coordinator.photo_ids
+        if not self.coordinator.photo_management_enabled or ids is None:
+            return None
+        return {"photo_ids": list(ids)}
 
 
 class VectorCurrentActivitySensor(VectorEntity, SensorEntity):

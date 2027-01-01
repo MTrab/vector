@@ -40,7 +40,7 @@ def test_telemetry_refresh_keeps_newer_push_charging_state() -> None:
 
     async def run() -> None:
         with patch("homeassistant.helpers.frame.report_usage"):
-            vector = VectorCoordinator(Mock(), SimpleNamespace(entry_id="vector-entry"))
+            vector = VectorCoordinator(Mock(), SimpleNamespace(entry_id="vector-entry", options={}))
         battery_started = asyncio.Event()
         finish_battery = asyncio.Event()
         vector._async_get_client = AsyncMock(return_value=(object(), object()))
@@ -95,7 +95,7 @@ def test_telemetry_poll_runs_independently_and_stops_on_shutdown(monkeypatch) ->
     async def run() -> None:
         hass = Mock()
         hass.async_create_background_task.side_effect = asyncio.create_task
-        entry = SimpleNamespace(entry_id="vector-entry", pref_disable_polling=False)
+        entry = SimpleNamespace(entry_id="vector-entry", pref_disable_polling=False, options={})
         with patch("homeassistant.helpers.frame.report_usage"):
             vector = VectorCoordinator(hass, entry)
         vector.battery_percent = 50
@@ -206,7 +206,7 @@ def test_event_stream_publishes_and_throttles_sightings() -> None:
         stream = Mock(read=read)
         hass = Mock()
         hass.async_create_background_task.side_effect = asyncio.create_task
-        entry = SimpleNamespace(entry_id="vector-entry")
+        entry = SimpleNamespace(entry_id="vector-entry", options={})
         with patch("homeassistant.helpers.frame.report_usage"):
             vector = VectorCoordinator(hass, entry)
         client = SimpleNamespace(
@@ -300,7 +300,7 @@ def test_event_listener_reopens_stream_after_read_timeout() -> None:
         hass = Mock()
         hass.async_create_background_task.side_effect = asyncio.create_task
         with patch("homeassistant.helpers.frame.report_usage"):
-            vector = VectorCoordinator(hass, SimpleNamespace(entry_id="vector-entry"))
+            vector = VectorCoordinator(hass, SimpleNamespace(entry_id="vector-entry", options={}))
         vector._async_get_client = AsyncMock(
             return_value=(
                 SimpleNamespace(stub=SimpleNamespace(EventStream=event_stream)),

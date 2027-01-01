@@ -87,6 +87,9 @@
       "stimulation": {
         "name": "Stimulation"
       },
+      "photo_count": {
+        "name": "Photo count"
+      },
       "battery": {
         "name": "Battery"
       },
@@ -211,15 +214,31 @@
           "serial": "Serial number (optional)",
           "email": "Email (DDL cloud only)",
           "password": "Password (DDL cloud only)",
-          "expert_motor_control": "Enable expert motor control"
+          "expert_motor_control": "Enable expert motor control",
+          "photo_management": "Enable photo management"
         },
         "data_description": {
-          "expert_motor_control": "Allows direct physical movement. Use only while supervising Vector on a clear floor."
+          "expert_motor_control": "Allows direct physical movement. Use only while supervising Vector on a clear floor.",
+          "photo_management": "List stored photos and allow permanent deletion. No photos are downloaded."
         }
       }
     }
   },
   "services": {
+    "delete_photo": {
+      "name": "Delete photo",
+      "description": "Permanently delete a stored photo from the selected Vector.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device whose photo should be deleted."
+        },
+        "photo_id": {
+          "name": "Photo ID",
+          "description": "An ID from the photo count sensor's photo_ids attribute."
+        }
+      }
+    },
     "say_text": {
       "name": "Say text",
       "description": "Make Vector speak text using the robot text-to-speech engine.",

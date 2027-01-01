@@ -20,6 +20,7 @@ After setup, Home Assistant can expose data from Vector, including:
 - Quick actions as buttons (sleep, go home, explore, listen for a beat, fetch cube)
 - Vision camera entity (disabled by default)
 - Nav map camera entity (disabled by default)
+- Stored photo count and deletion (opt-in)
 - Home Assistant actions/services:
   - `vector.say_text`
   - `vector.set_eye_color`
@@ -87,6 +88,19 @@ Use Home Assistant `Actions` (or services) under the `vector` domain:
   - Optional: `device_id`
 
 If you have multiple Vector devices, pass `device_id` to target a specific robot.
+
+## Photo management
+
+Enable **Photo management** in the integration options for each robot you want
+to manage. The photo count sensor lists stored photo IDs in its `photo_ids`
+attribute and updates during the normal telemetry poll (every five minutes).
+No photo or thumbnail contents are downloaded.
+
+To permanently delete a photo, call `vector.delete_photo` with the selected
+Vector `device_id` and an integer `photo_id` from that sensor. Confirm you have
+the correct robot and ID: deletion cannot be undone. The integration does not
+retry the deletion and refreshes the count after a successful response.
+Disabling the option stops photo polling and disables the action for that device.
 
 ## Face Recognition and Cube Events
 

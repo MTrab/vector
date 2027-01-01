@@ -18,6 +18,7 @@ CONF_ROBOT_NAME = "robot_name"
 CONF_SERIAL = "serial"
 CONF_EMAIL = "email"
 CONF_EXPERT_MOTOR_CONTROL = "expert_motor_control"
+CONF_PHOTO_MANAGEMENT = "photo_management"
 
 VECTOR_NAME_PREFIX = "Vector-"
 
@@ -83,6 +84,8 @@ EYE_COLOR_CUSTOM_OPTION = "custom"
 
 SERVICE_SAY_TEXT = "say_text"
 SERVICE_SET_EYE_COLOR = "set_eye_color"
+SERVICE_DELETE_PHOTO = "delete_photo"
+ATTR_PHOTO_ID = "photo_id"
 ATTR_ENTRY_ID = "entry_id"
 ATTR_TEXT = "text"
 ATTR_USE_VECTOR_VOICE = "use_vector_voice"
