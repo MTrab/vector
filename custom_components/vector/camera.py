@@ -46,6 +46,12 @@ class VectorVisionCamera(VectorEntity, Camera):
         """Prepare bundled fallback assets."""
         await super().async_added_to_hass()
         await self._assets.async_prepare(self.hass)
+        self.coordinator.async_register_camera()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop the vision stream when this entity is removed."""
+        await self.coordinator.async_stop_camera_stream()
+        await super().async_will_remove_from_hass()
 
     async def async_camera_image(
         self,

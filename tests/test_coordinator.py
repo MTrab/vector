@@ -849,101 +849,413 @@ def test_say_text_retries_after_sleep_when_control_not_granted() -> None:
 
 
 def test_enable_image_streaming_skips_when_sleeping() -> None:
-    import asyncio
-
     coordinator = object.__new__(VectorCoordinator)
     coordinator.current_activity = "sleeping"
-
-    class FakeStub:
-        EnableImageStreaming = object()
-
-    class FakeClient:
-        def __init__(self) -> None:
-            self.stub = FakeStub()
-            self.calls = 0
-
-        async def rpc(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
-            self.calls += 1
-            return object()
-
-    class FakeProtocol:
-        class EnableImageStreamingRequest:
-            DESCRIPTOR = SimpleNamespace(fields_by_name={})
-
-            def __init__(self, **_kwargs):  # type: ignore[no-untyped-def]
-                return None
-
-    client = FakeClient()
-    messaging = SimpleNamespace(protocol=FakeProtocol)
-
-    asyncio.run(coordinator._async_enable_image_streaming(client, messaging))
-    assert client.calls == 0
+    client = SimpleNamespace(api=SimpleNamespace(enable_image_streaming=AsyncMock()))
+    asyncio.run(coordinator._async_enable_image_streaming(client))
+    client.api.enable_image_streaming.assert_not_awaited()
 
 
-def test_schedule_enable_image_streaming_on_wake_deduplicates() -> None:
-    import asyncio
+def test_active_camera_restart_and_removal() -> None:
+    """Only a requested stream restarts on wake and removal releases it."""
 
-    coordinator = object.__new__(VectorCoordinator)
-    coordinator.entry = SimpleNamespace(entry_id="entry-1")
-    coordinator._wake_enable_stream_task = None
-    calls = {"count": 0}
-    gate = asyncio.Event()
+    async def run() -> None:
+        hass = Mock()
+        hass.async_create_background_task.side_effect = asyncio.create_task
+        with patch("homeassistant.helpers.frame.report_usage"):
+            vector = VectorCoordinator(
+                hass, SimpleNamespace(entry_id="entry", options={})
+            )
+        vector.current_activity = "idle"
+        vector.async_register_camera()
+        vector._async_schedule_camera_stream_restart_on_wake()
+        hass.async_create_background_task.assert_not_called()
 
-    async def _fake_enable_on_wake():
-        calls["count"] += 1
-        await gate.wait()
+        read_started = asyncio.Semaphore(0)
 
-    class FakeHass:
-        def async_create_background_task(self, coro, name):  # type: ignore[no-untyped-def]
-            del name
-            return asyncio.create_task(coro)
+        async def read():
+            read_started.release()
+            await asyncio.Future()
 
-    coordinator.hass = FakeHass()
-    coordinator._async_enable_image_streaming_on_wake = _fake_enable_on_wake  # type: ignore[attr-defined]
+        first = Mock(read=read)
+        second = Mock(read=read)
+        client = SimpleNamespace(
+            api=SimpleNamespace(enable_image_streaming=AsyncMock()),
+            stub=SimpleNamespace(CameraFeed=Mock(side_effect=[first, second])),
+        )
+        messaging = SimpleNamespace(protocol=SimpleNamespace(CameraFeedRequest=Mock()))
+        vector._client = client
+        vector._async_get_client = AsyncMock(return_value=(client, messaging))
+        await asyncio.gather(
+            vector.async_start_camera_stream(), vector.async_start_camera_stream()
+        )
+        await asyncio.wait_for(read_started.acquire(), timeout=1)
+        vector.camera_frame = b"stale"
+        vector.camera_frame_updated_monotonic = 1.0
+        vector._camera_frame_event.set()
+        vector.current_activity = "sleeping"
+        vector.current_activity = "idle"
+        vector._async_schedule_camera_stream_restart_on_wake()
+        vector._async_schedule_camera_stream_restart_on_wake()
+        await asyncio.wait_for(read_started.acquire(), timeout=1)
+        first.cancel.assert_called_once_with()
+        assert vector.camera_frame is None
+        assert not vector._camera_frame_event.is_set()
+        assert client.stub.CameraFeed.call_count == 2
+        assert [
+            c.kwargs["enable"]
+            for c in client.api.enable_image_streaming.await_args_list
+        ] == [True, True]
 
-    async def _run() -> None:
-        coordinator._async_schedule_enable_image_streaming_on_wake()
-        coordinator._async_schedule_enable_image_streaming_on_wake()
+        vector.camera_frame = b"another stale frame"
+        vector._camera_frame_event.set()
+        # Race a pending wake restart against entity removal. Removal must win.
+        vector._async_schedule_camera_stream_restart_on_wake()
+        await vector.async_stop_camera_stream()
+        second.cancel.assert_called_once_with()
+        assert vector._camera_stream_task is None
+        assert vector._wake_camera_restart_task is None
+        assert vector.camera_frame is None
+        assert vector.camera_frame_updated_monotonic is None
+        assert not vector._camera_frame_event.is_set()
+        assert [
+            c.kwargs["enable"]
+            for c in client.api.enable_image_streaming.await_args_list
+        ] == [True, True, False]
+        # An outstanding image request and later wake cannot reopen the removed camera.
+        assert await vector.async_get_latest_camera_frame() is None
+        vector._async_schedule_camera_stream_restart_on_wake()
+        await vector.async_stop_camera_stream()
+        assert client.stub.CameraFeed.call_count == 2
+        assert client.api.enable_image_streaming.await_count == 3
+
+    asyncio.run(run())
+
+
+def test_camera_removal_during_enable_rpc() -> None:
+    """Release image streaming even if the enable RPC was still pending."""
+
+    async def run() -> None:
+        hass = Mock()
+        hass.async_create_background_task.side_effect = asyncio.create_task
+        with patch("homeassistant.helpers.frame.report_usage"):
+            vector = VectorCoordinator(
+                hass, SimpleNamespace(entry_id="entry", options={})
+            )
+        vector.current_activity = "idle"
+        vector.async_register_camera()
+        enabling = asyncio.Event()
+
+        async def enable(*, enable, **_kwargs):
+            if enable:
+                enabling.set()
+                await asyncio.Future()
+
+        client = SimpleNamespace(
+            api=SimpleNamespace(enable_image_streaming=AsyncMock(side_effect=enable)),
+            stub=SimpleNamespace(CameraFeed=Mock()),
+        )
+        vector._client = client
+        vector._async_get_client = AsyncMock(return_value=(client, object()))
+        await vector.async_start_camera_stream()
+        await asyncio.wait_for(enabling.wait(), timeout=1)
+        await vector.async_stop_camera_stream()
+        assert [
+            c.kwargs["enable"]
+            for c in client.api.enable_image_streaming.await_args_list
+        ] == [True, False]
+        client.stub.CameraFeed.assert_not_called()
+        assert vector._camera_stream_task is None
+
+    asyncio.run(run())
+
+
+def test_wake_without_camera_does_not_enable_image_streaming() -> None:
+    """An event from a sleeping robot must not start an unused camera."""
+
+    async def run() -> None:
+        hass = Mock()
+        hass.async_create_background_task.side_effect = asyncio.create_task
+        with patch("homeassistant.helpers.frame.report_usage"):
+            vector = VectorCoordinator(
+                hass, SimpleNamespace(entry_id="entry", options={})
+            )
+        vector.current_activity = "sleeping"
+        event = SimpleNamespace(
+            WhichOneof=lambda _: "robot_state", robot_state=_state()
+        )
+        response = SimpleNamespace(HasField=lambda _: True, event=event)
+        stream = Mock(read=AsyncMock(side_effect=[response, asyncio.CancelledError]))
+        client = SimpleNamespace(
+            stub=SimpleNamespace(
+                EventStream=Mock(return_value=stream), EnableImageStreaming=Mock()
+            ),
+            rpc=AsyncMock(),
+            api=SimpleNamespace(enable_image_streaming=AsyncMock()),
+        )
+        messaging = SimpleNamespace(
+            protocol=SimpleNamespace(
+                EventRequest=Mock(),
+                EnableImageStreamingRequest=Mock(
+                    DESCRIPTOR=SimpleNamespace(fields_by_name={})
+                ),
+            )
+        )
+        vector._client = client
+        vector._async_get_client = AsyncMock(return_value=(client, messaging))
+        with (
+            patch.object(
+                coordinator, "_derive_activity_from_robot_state", return_value="idle"
+            ),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await vector._async_event_listener_loop()
+        # Allow any incorrectly scheduled background tasks to complete.
         await asyncio.sleep(0)
-        assert calls["count"] == 1
-        gate.set()
-        if coordinator._wake_enable_stream_task is not None:
-            await coordinator._wake_enable_stream_task
+        assert vector.current_activity == "idle"
+        client.rpc.assert_not_awaited()
+        client.api.enable_image_streaming.assert_not_awaited()
+        hass.async_create_background_task.assert_not_called()
 
-    asyncio.run(_run())
+    asyncio.run(run())
 
 
-def test_schedule_camera_stream_restart_on_wake_deduplicates() -> None:
-    import asyncio
+def test_camera_removal_with_failed_disable_rpc() -> None:
+    """An unavailable robot must not prevent camera teardown."""
+    import pyddlvector
 
-    coordinator = object.__new__(VectorCoordinator)
-    coordinator.entry = SimpleNamespace(entry_id="entry-1")
-    coordinator._wake_camera_restart_task = None
-    calls = {"count": 0}
-    gate = asyncio.Event()
+    async def run() -> None:
+        hass = Mock()
+        hass.async_create_background_task.side_effect = asyncio.create_task
+        with patch("homeassistant.helpers.frame.report_usage"):
+            vector = VectorCoordinator(
+                hass, SimpleNamespace(entry_id="entry", options={})
+            )
+        vector._pyddlvector = pyddlvector
+        vector.current_activity = "idle"
+        vector.async_register_camera()
+        started = asyncio.Event()
 
-    async def _fake_restart_on_wake():
-        calls["count"] += 1
-        await gate.wait()
+        async def enable(*, enable, **_kwargs):
+            if enable:
+                started.set()
+                return
+            raise pyddlvector.VectorConnectionError("offline")
 
-    class FakeHass:
-        def async_create_background_task(self, coro, name):  # type: ignore[no-untyped-def]
-            del name
-            return asyncio.create_task(coro)
+        stream = Mock(read=AsyncMock(side_effect=asyncio.CancelledError))
+        client = SimpleNamespace(
+            api=SimpleNamespace(enable_image_streaming=AsyncMock(side_effect=enable)),
+            stub=SimpleNamespace(CameraFeed=Mock(return_value=stream)),
+        )
+        messaging = SimpleNamespace(protocol=SimpleNamespace(CameraFeedRequest=Mock()))
+        vector._client = client
+        vector._async_get_client = AsyncMock(return_value=(client, messaging))
+        await vector.async_start_camera_stream()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await vector.async_stop_camera_stream()
+        assert vector._camera_stream_task is None
+        assert not vector._image_stream_enable_requested
+        assert client.api.enable_image_streaming.await_count == 2
 
-    coordinator.hass = FakeHass()
-    coordinator._async_restart_camera_stream_on_wake = _fake_restart_on_wake  # type: ignore[attr-defined]
+    asyncio.run(run())
 
-    async def _run() -> None:
-        coordinator._async_schedule_camera_stream_restart_on_wake()
-        coordinator._async_schedule_camera_stream_restart_on_wake()
+
+def test_camera_removal_during_wake_restart() -> None:
+    """Removing the camera while the old feed closes prevents a replacement."""
+
+    async def run() -> None:
+        hass = Mock()
+        hass.async_create_background_task.side_effect = asyncio.create_task
+        with patch("homeassistant.helpers.frame.report_usage"):
+            vector = VectorCoordinator(
+                hass, SimpleNamespace(entry_id="entry", options={})
+            )
+        vector.current_activity = "idle"
+        vector.async_register_camera()
+        reading = asyncio.Event()
+        closing = asyncio.Event()
+        finish_close = asyncio.Event()
+
+        async def read():
+            reading.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                closing.set()
+                await finish_close.wait()
+                raise
+
+        stream = Mock(read=read)
+        client = SimpleNamespace(
+            api=SimpleNamespace(enable_image_streaming=AsyncMock()),
+            stub=SimpleNamespace(CameraFeed=Mock(return_value=stream)),
+        )
+        messaging = SimpleNamespace(protocol=SimpleNamespace(CameraFeedRequest=Mock()))
+        vector._client = client
+        vector._async_get_client = AsyncMock(return_value=(client, messaging))
+        await vector.async_start_camera_stream()
+        await asyncio.wait_for(reading.wait(), timeout=1)
+        vector._async_schedule_camera_stream_restart_on_wake()
+        await asyncio.wait_for(closing.wait(), timeout=1)
+        removing = asyncio.create_task(vector.async_stop_camera_stream())
         await asyncio.sleep(0)
-        assert calls["count"] == 1
-        gate.set()
-        if coordinator._wake_camera_restart_task is not None:
-            await coordinator._wake_camera_restart_task
+        assert not vector._camera_entity_added
+        finish_close.set()
+        await asyncio.wait_for(removing, timeout=1)
+        stream.cancel.assert_called_once_with()
+        client.stub.CameraFeed.assert_called_once()
+        assert [
+            c.kwargs["enable"]
+            for c in client.api.enable_image_streaming.await_args_list
+        ] == [True, False]
+        assert vector._camera_stream_task is None
+        assert vector._wake_camera_restart_task is None
 
-    asyncio.run(_run())
+    asyncio.run(run())
+
+
+def test_camera_shutdown_releases_stream_before_client_disconnect() -> None:
+    """The shutdown lock must not block camera cancellation or release."""
+
+    async def run() -> None:
+        hass = Mock()
+        hass.async_create_background_task.side_effect = asyncio.create_task
+        with patch("homeassistant.helpers.frame.report_usage"):
+            vector = VectorCoordinator(
+                hass, SimpleNamespace(entry_id="entry", options={})
+            )
+        vector.current_activity = "idle"
+        vector.async_register_camera()
+        started = asyncio.Event()
+        operations = []
+
+        async def enable(*, enable, **_kwargs):
+            operations.append(enable)
+            if enable:
+                started.set()
+                await asyncio.Future()
+
+        async def disconnect():
+            operations.append("disconnect")
+
+        client = SimpleNamespace(
+            api=SimpleNamespace(enable_image_streaming=AsyncMock(side_effect=enable)),
+            stub=SimpleNamespace(CameraFeed=Mock()),
+            disconnect=AsyncMock(side_effect=disconnect),
+        )
+        vector._client = client
+        vector._async_get_client = AsyncMock(return_value=(client, object()))
+        await vector.async_start_camera_stream()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        await asyncio.wait_for(vector.async_shutdown(), timeout=1)
+        assert operations == [True, False, "disconnect"]
+        assert vector._client is None
+        assert vector._camera_stream_task is None
+        vector.async_register_camera()
+        assert await vector.async_get_latest_camera_frame() is None
+        vector._async_schedule_camera_stream_restart_on_wake()
+        client.stub.CameraFeed.assert_not_called()
+        vector._async_get_client.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_camera_removal_waits_for_client_replacement() -> None:
+    """Cancel the feed before taking the client lock, then disable on the current client."""
+
+    async def run() -> None:
+        hass = Mock()
+        hass.async_create_background_task.side_effect = asyncio.create_task
+        with patch("homeassistant.helpers.frame.report_usage"):
+            vector = VectorCoordinator(
+                hass, SimpleNamespace(entry_id="entry", options={})
+            )
+        vector.current_activity = "idle"
+        vector.async_register_camera()
+        started = asyncio.Event()
+        closed = asyncio.Event()
+
+        async def read():
+            started.set()
+            await asyncio.Future()
+
+        stream = Mock(read=read, cancel=Mock(side_effect=closed.set))
+        old = SimpleNamespace(
+            api=SimpleNamespace(enable_image_streaming=AsyncMock()),
+            stub=SimpleNamespace(CameraFeed=Mock(return_value=stream)),
+        )
+        replacement = SimpleNamespace(
+            api=SimpleNamespace(enable_image_streaming=AsyncMock())
+        )
+        messaging = SimpleNamespace(protocol=SimpleNamespace(CameraFeedRequest=Mock()))
+        vector._client = old
+        vector._async_get_client = AsyncMock(return_value=(old, messaging))
+        await vector.async_start_camera_stream()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        # A concurrent reset is holding the client lock. Cancellation must not
+        # wait on that lock; release can wait for the surviving connection.
+        async with vector._client_lock:
+            removing = asyncio.create_task(vector.async_stop_camera_stream())
+            await asyncio.wait_for(closed.wait(), timeout=1)
+            assert not removing.done()
+            vector._client = replacement
+        await asyncio.wait_for(removing, timeout=1)
+        old.api.enable_image_streaming.assert_awaited_once()
+        replacement.api.enable_image_streaming.assert_awaited_once_with(
+            enable=False, timeout=coordinator._DEFAULT_TIMEOUT_SECONDS
+        )
+        assert vector._camera_stream_task is None
+        vector._async_get_client.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_camera_auth_failure_uses_connection_attempt_generation() -> None:
+    """A camera error must not reset a replacement client opened since the feed started."""
+    import pyddlvector
+
+    async def run() -> None:
+        hass = Mock()
+        hass.async_create_background_task.side_effect = asyncio.create_task
+        with patch("homeassistant.helpers.frame.report_usage"):
+            vector = VectorCoordinator(
+                hass, SimpleNamespace(entry_id="entry", options={})
+            )
+        vector.current_activity = "idle"
+        vector._pyddlvector = pyddlvector
+        vector.async_register_camera()
+        auth_error = pyddlvector.VectorAuthenticationError("UNAUTHENTICATED")
+
+        async def read():
+            vector._client_generation = 3
+            raise auth_error
+
+        stream = Mock(read=read)
+        client = SimpleNamespace(
+            api=SimpleNamespace(enable_image_streaming=AsyncMock()),
+            stub=SimpleNamespace(CameraFeed=Mock(return_value=stream)),
+        )
+        messaging = SimpleNamespace(protocol=SimpleNamespace(CameraFeedRequest=Mock()))
+
+        async def get_client(attempt):
+            # Connection acquisition waited behind a reset; record the actual
+            # acquired generation, not the one before entering the lock.
+            vector._client_generation = 2
+            attempt.generation = 2
+            return client, messaging
+
+        vector._async_get_client = AsyncMock(side_effect=get_client)
+        vector._async_handle_auth_failure = AsyncMock(
+            side_effect=asyncio.CancelledError
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await vector._async_camera_stream_loop()
+        vector._async_handle_auth_failure.assert_awaited_once_with(
+            "camera stream", auth_error, generation=2
+        )
+        stream.cancel.assert_called_once_with()
+
+    asyncio.run(run())
 
 
 def _connection_test_coordinator(clients):
