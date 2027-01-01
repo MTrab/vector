@@ -26,12 +26,14 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 
 from .const import (
+    ATTR_AUDIO_VOLUME,
     ATTR_DURATION,
     ATTR_DURATION_SCALAR,
     ATTR_FACE_CONSENT,
     ATTR_FACE_ID,
     ATTR_FACE_NAME,
     ATTR_LEFT_WHEEL_MMPS,
+    ATTR_MEDIA,
     ATTR_NEW_FACE_NAME,
     ATTR_PHOTO_ID,
     ATTR_PITCH_SCALAR,
@@ -53,6 +55,7 @@ from .const import (
     SERVICE_LIST_FACES,
     SERVICE_MOVE_HEAD,
     SERVICE_MOVE_LIFT,
+    SERVICE_PLAY_AUDIO,
     SERVICE_RENAME_FACE,
     SERVICE_SAY_TEXT,
     SERVICE_SET_EYE_COLOR,
@@ -157,6 +160,25 @@ _FACE_SCHEMAS = {
         }
     ),
 }
+
+
+def _validate_audio_volume(value: Any) -> int:
+    if type(value) is not int or not 0 <= value <= 100:
+        raise vol.Invalid("Volume must be an integer between 0 and 100")
+    return value
+
+
+_PLAY_AUDIO_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_DEVICE_ID): cv.string,
+        vol.Required(ATTR_MEDIA): {
+            vol.Required("media_content_id"): cv.string,
+            vol.Required("media_content_type"): cv.string,
+            vol.Optional("metadata"): dict,
+        },
+        vol.Optional(ATTR_AUDIO_VOLUME, default=50): _validate_audio_volume,
+    }
+)
 
 
 def _motor_range(minimum: float, maximum: float) -> Callable[[Any], float]:
@@ -479,6 +501,51 @@ async def _async_face_options_updated(hass: HomeAssistant, entry: ConfigEntry) -
         await coordinator.async_cancel_face_command()
 
 
+async def _async_handle_play_audio(
+    hass: HomeAssistant, call_data: ServiceData
+) -> None:
+    device_id = _extract_device_id(call_data)
+    if not device_id:
+        raise ServiceValidationError(
+            "Select exactly one Vector device for audio playback"
+        )
+    coordinator = _resolve_target_coordinator(
+        hass=hass,
+        coordinators=_get_or_create_domain_data(hass)["coordinators"],
+        device_id=device_id,
+    )
+    await coordinator.async_play_audio(
+        call_data[ATTR_MEDIA]["media_content_id"], call_data[ATTR_AUDIO_VOLUME]
+    )
+
+
+def _sync_audio_service(hass: HomeAssistant) -> None:
+    coordinators = _get_or_create_domain_data(hass)["coordinators"]
+    enabled = any(
+        coordinator.audio_playback_enabled for coordinator in coordinators.values()
+    )
+    registered = hass.services.has_service(DOMAIN, SERVICE_PLAY_AUDIO)
+    if enabled and not registered:
+
+        async def handler(call: ServiceCall) -> None:
+            await _async_handle_play_audio(hass, call.data)
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_PLAY_AUDIO, handler, schema=_PLAY_AUDIO_SCHEMA
+        )
+    elif not enabled and registered:
+        hass.services.async_remove(DOMAIN, SERVICE_PLAY_AUDIO)
+
+
+async def _async_audio_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    if entry.runtime_data is None:
+        return
+    coordinator = entry.runtime_data["coordinator"]
+    _sync_audio_service(hass)
+    if not coordinator.audio_playback_enabled:
+        await coordinator.async_cancel_audio()
+
+
 async def _async_handle_motor_service(
     hass: HomeAssistant, service: str, call_data: ServiceData
 ) -> None:
@@ -574,6 +641,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _sync_photo_service(hass)
     entry.async_on_unload(entry.add_update_listener(_async_face_options_updated))
     _sync_face_services(hass)
+    entry.async_on_unload(entry.add_update_listener(_async_audio_options_updated))
+    _sync_audio_service(hass)
 
     if not hass.services.has_service(DOMAIN, SERVICE_SAY_TEXT):
         async def _async_say_text_service(call: ServiceCall) -> None:
@@ -627,6 +696,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _sync_motor_services(hass)
             _sync_photo_service(hass)
             _sync_face_services(hass)
+            _sync_audio_service(hass)
             if not coordinators:
                 hass.services.async_remove(DOMAIN, SERVICE_SAY_TEXT)
                 hass.services.async_remove(DOMAIN, SERVICE_SET_EYE_COLOR)

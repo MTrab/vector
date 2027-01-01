@@ -12,6 +12,7 @@ from homeassistant.data_entry_flow import AbortFlow
 
 from custom_components.vector.config_flow import VectorConfigFlow, VectorOptionsFlow
 from custom_components.vector.const import (
+    CONF_AUDIO_PLAYBACK,
     CONF_EMAIL,
     CONF_EXPERT_MOTOR_CONTROL,
     CONF_FACE_MANAGEMENT,
@@ -358,6 +359,7 @@ def test_options_flow_creates_options_and_normalizes_serial() -> None:
     assert result["data"][CONF_EXPERT_MOTOR_CONTROL] is False
     assert result["data"][CONF_PHOTO_MANAGEMENT] is False
     assert result["data"][CONF_FACE_MANAGEMENT] is False
+    assert result["data"][CONF_AUDIO_PLAYBACK] is False
 
 
 def test_options_flow_rejects_incomplete_credentials() -> None:
@@ -496,3 +498,19 @@ def test_options_flow_enables_face_management_explicitly() -> None:
     )
     assert result["type"] == "create_entry"
     assert result["data"][CONF_FACE_MANAGEMENT] is True
+
+
+def test_options_flow_enables_audio_playback_explicitly() -> None:
+    entry = SimpleNamespace(
+        entry_id="entry-1", data=_user_input(), options={}, title="Vector-ABCD"
+    )
+    flow = VectorOptionsFlow()
+    flow.hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_get_known_entry=lambda _entry_id: entry)
+    )
+    flow.handler = entry.entry_id
+    result = asyncio.run(
+        flow.async_step_init({**_user_input(), CONF_AUDIO_PLAYBACK: True})
+    )
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_AUDIO_PLAYBACK] is True

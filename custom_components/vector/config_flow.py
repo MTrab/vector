@@ -19,6 +19,7 @@ from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 from .const import (
+    CONF_AUDIO_PLAYBACK,
     CONF_EMAIL,
     CONF_EXPERT_MOTOR_CONTROL,
     CONF_FACE_MANAGEMENT,
@@ -347,6 +348,7 @@ class VectorOptionsFlow(OptionsFlow):
             vol.Optional(CONF_EXPERT_MOTOR_CONTROL, default=False): bool,
             vol.Optional(CONF_PHOTO_MANAGEMENT, default=False): bool,
             vol.Optional(CONF_FACE_MANAGEMENT, default=False): bool,
+            vol.Optional(CONF_AUDIO_PLAYBACK, default=False): bool,
         }
         if has_credentials:
             options_schema_dict[vol.Optional(CONF_EMAIL)] = str
@@ -369,6 +371,9 @@ class VectorOptionsFlow(OptionsFlow):
                         ) is True,
                         CONF_FACE_MANAGEMENT: user_input.get(
                             CONF_FACE_MANAGEMENT, False
+                        ) is True,
+                        CONF_AUDIO_PLAYBACK: user_input.get(
+                            CONF_AUDIO_PLAYBACK, False
                         ) is True,
                     },
                 )

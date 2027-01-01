@@ -20,6 +20,7 @@ CONF_EMAIL = "email"
 CONF_EXPERT_MOTOR_CONTROL = "expert_motor_control"
 CONF_PHOTO_MANAGEMENT = "photo_management"
 CONF_FACE_MANAGEMENT = "face_management"
+CONF_AUDIO_PLAYBACK = "audio_playback"
 
 VECTOR_NAME_PREFIX = "Vector-"
 
@@ -90,6 +91,10 @@ SERVICE_LIST_FACES = "list_faces"
 SERVICE_ADD_FACE = "add_face"
 SERVICE_RENAME_FACE = "rename_face"
 SERVICE_DELETE_FACE = "delete_face"
+SERVICE_PLAY_AUDIO = "play_audio"
+ATTR_MEDIA = "media"
+ATTR_AUDIO_VOLUME = "volume"
+AUDIO_PLAYBACK_TIMEOUT_SECONDS = 65.0
 ATTR_FACE_ID = "face_id"
 ATTR_FACE_NAME = "name"
 ATTR_NEW_FACE_NAME = "new_name"

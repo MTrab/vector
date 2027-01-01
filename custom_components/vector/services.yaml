@@ -235,3 +235,28 @@ delete_face:
           max: 2147483647
           step: 1
           mode: box
+
+play_audio:
+  name: Play audio
+  description: Play a local WAV file on the selected Vector.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector
+    media:
+      required: true
+      selector:
+        media:
+          accept:
+            - audio/wav
+            - audio/x-wav
+    volume:
+      default: 50
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: slider
