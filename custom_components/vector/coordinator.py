@@ -174,8 +174,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
 
     async def _async_update_data(self) -> None:
         """Refresh battery and lifetime stats, and load settings at startup."""
+        attempt = _ClientAttempt(self._client_generation)
         try:
-            client, messaging = await self._async_get_client()
+            client, messaging = await self._async_get_client(attempt)
             previous_robot_state = self._latest_robot_state
             (
                 battery_volts,
@@ -189,6 +190,12 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             if not self._initial_refresh_complete:
                 await self._async_load_initial_settings(client, messaging)
         except Exception as err:
+            if _is_unauthenticated_error(err):
+                # HA catches UpdateFailed; invalidate this connection before returning
+                # so the next refresh can authenticate instead of reusing it.
+                await self._async_reset_client(
+                    clear_robot_config=True, generation=attempt.generation
+                )
             raise UpdateFailed(
                 "Failed to refresh Vector battery and lifetime stats"
             ) from err
@@ -212,8 +219,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self.firmware_version = await self._async_read_firmware_version(
             client, messaging
         )
-        self.master_volume = await self._async_read_master_volume()
-        eye_color = await self._async_read_eye_color()
+        self.master_volume = await self._async_read_master_volume(client)
+        eye_color = await self._async_read_eye_color(client)
         if eye_color is not None:
             preset = str(getattr(eye_color, "preset", "")).strip().lower()
             self.eye_color_preset = preset or None
@@ -230,7 +237,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 if isinstance(custom_saturation, (int, float))
                 else None
             )
-        await self._async_read_robot_preferences()
+        await self._async_read_robot_preferences(client)
         self._initial_refresh_complete = True
 
     async def async_validate_connection(self) -> None:
@@ -257,7 +264,6 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         """Initialize runtime data and start push listener without blocking HA startup."""
         retry_delay = _INITIAL_REFRESH_RETRY_DELAY_SECONDS
         for attempt in range(1, _INITIAL_REFRESH_RETRY_ATTEMPTS + 1):
-            generation = self._client_generation
             try:
                 await asyncio.wait_for(
                     self.async_refresh(),
@@ -271,13 +277,6 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                     _INITIAL_REFRESH_RETRY_ATTEMPTS,
                 )
             except Exception as err:
-                if _is_unauthenticated_error(err):
-                    await self._async_handle_auth_failure(
-                        "initial refresh",
-                        err,
-                        generation=generation,
-                    )
-                    continue
                 _LOGGER.warning(
                     "Initial Vector refresh failed (attempt %s/%s): %s",
                     attempt,
@@ -647,6 +646,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 timeout=_DEFAULT_TIMEOUT_SECONDS,
             )
         except Exception as err:
+            if _is_unauthenticated_error(err):
+                raise
             _LOGGER.debug("Failed to read lifetime stats: %s", err)
             return None
 
@@ -899,16 +900,18 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         except Exception:  # noqa: BLE001 - keep shutdown safe.
             _LOGGER.warning("Vector audio cancellation could not be confirmed")
 
-    async def _async_read_master_volume(self) -> str | None:
-        if self._pyddlvector is None or self._client is None:
+    async def _async_read_master_volume(self, client: Any) -> str | None:
+        if self._pyddlvector is None:
             return None
 
         try:
             value = await self._pyddlvector.fetch_master_volume(
-                self._client,
+                client,
                 timeout=_DEFAULT_TIMEOUT_SECONDS,
             )
         except Exception as err:
+            if _is_unauthenticated_error(err):
+                raise
             _LOGGER.debug("Failed to read master volume: %s", err)
             return None
 
@@ -920,29 +923,33 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             return None
         return normalized
 
-    async def _async_read_eye_color(self) -> Any | None:
-        if self._pyddlvector is None or self._client is None:
+    async def _async_read_eye_color(self, client: Any) -> Any | None:
+        if self._pyddlvector is None:
             return None
 
         try:
             return await self._pyddlvector.fetch_eye_color(
-                self._client,
+                client,
                 timeout=_DEFAULT_TIMEOUT_SECONDS,
             )
         except Exception as err:
+            if _is_unauthenticated_error(err):
+                raise
             _LOGGER.debug("Failed to read eye color: %s", err)
             return None
 
-    async def _async_read_robot_preferences(self) -> None:
-        if self._pyddlvector is None or self._client is None:
+    async def _async_read_robot_preferences(self, client: Any) -> None:
+        if self._pyddlvector is None:
             return
 
         async with self._settings_lock:
             try:
                 preferences = await self._pyddlvector.fetch_robot_preferences(
-                    self._client, timeout=_DEFAULT_TIMEOUT_SECONDS
+                    client, timeout=_DEFAULT_TIMEOUT_SECONDS
                 )
             except self._pyddlvector.VectorError as err:
+                if _is_unauthenticated_error(err):
+                    raise
                 _LOGGER.debug("Failed to read robot preferences: %s", err)
                 return
 

@@ -1495,3 +1495,70 @@ def test_auth_retry_resets_generation_that_fails_connect_after_waiting_for_clien
         await vector.async_shutdown()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["battery", "lifetime"])
+def test_failed_telemetry_authentication_recovers_on_next_refresh(failure):
+    async def run():
+        first = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        second = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        vector, module, _ = _connection_test_coordinator([first, second])
+        vector._initial_refresh_complete = True
+
+        async def battery(client, _messaging):
+            if failure == "battery" and client is first:
+                raise RuntimeError("UNAUTHENTICATED")
+            return 4.1, "nominal", False
+
+        async def lifetime(client, **_kwargs):
+            if failure == "lifetime" and client is first:
+                raise RuntimeError("UNAUTHENTICATED")
+            return SimpleNamespace(
+                days_alive=1,
+                reacted_to_trigger_word=2,
+                utility_features_used=3,
+                seconds_petted=4,
+                distance_moved_cm=5,
+            )
+
+        vector._async_read_battery_state = AsyncMock(side_effect=battery)
+        module.fetch_lifetime_statistics = AsyncMock(side_effect=lifetime)
+        # Exercise HA's actual refresh path: HA catches and records UpdateFailed.
+        await vector.async_refresh()
+        assert not vector.last_update_success
+        assert vector._client is None
+        first.disconnect.assert_awaited_once()
+
+        await vector.async_refresh()
+        assert vector.last_update_success
+        assert vector._client is second
+        assert vector.battery_percent == 100
+        assert vector.days_alive == 1
+        assert module.VectorClient.call_count == 2
+        await vector.async_shutdown()
+
+    asyncio.run(run())
+
+
+def test_non_auth_lifetime_failure_does_not_reset_client_or_battery():
+    async def run():
+        client = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        vector, module, _ = _connection_test_coordinator([client])
+        vector._initial_refresh_complete = True
+        vector._async_read_battery_state = AsyncMock(
+            return_value=(4.1, "nominal", False)
+        )
+        module.fetch_lifetime_statistics = AsyncMock(
+            side_effect=RuntimeError("unavailable")
+        )
+        vector.days_alive = 12
+
+        await vector.async_refresh()
+        assert vector.last_update_success
+        assert vector._client is client
+        assert vector.battery_percent == 100
+        assert vector.days_alive == 12
+        client.disconnect.assert_not_awaited()
+        await vector.async_shutdown()
+
+    asyncio.run(run())
