@@ -19,6 +19,7 @@ class FakeCoordinator:
         del hass
         self.expert_motor_control_enabled = entry.options.get("expert_motor_control", False)
         self.photo_management_enabled = entry.options.get("photo_management", False)
+        self.face_management_enabled = entry.options.get("face_management", False)
         self.async_validate_connection = AsyncMock()
         self.async_shutdown = AsyncMock()
 
@@ -35,8 +36,8 @@ class FakeServices:
     def has_service(self, domain: str, service: str) -> bool:
         return (domain, service) in self._services
 
-    def async_register(self, domain: str, service: str, handler, schema=None) -> None:
-        del handler, schema
+    def async_register(self, domain: str, service: str, handler, schema=None, **kwargs) -> None:
+        del handler, schema, kwargs
         self._services[(domain, service)] = object()
 
     def async_remove(self, domain: str, service: str) -> None:

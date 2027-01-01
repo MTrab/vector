@@ -11,7 +11,12 @@ from typing import Any, TypedDict
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
 from homeassistant.exceptions import (
     ConfigEntryNotReady,
     HomeAssistantError,
@@ -23,7 +28,11 @@ from homeassistant.helpers import device_registry as dr
 from .const import (
     ATTR_DURATION,
     ATTR_DURATION_SCALAR,
+    ATTR_FACE_CONSENT,
+    ATTR_FACE_ID,
+    ATTR_FACE_NAME,
     ATTR_LEFT_WHEEL_MMPS,
+    ATTR_NEW_FACE_NAME,
     ATTR_PHOTO_ID,
     ATTR_PITCH_SCALAR,
     ATTR_RGB_COLOR,
@@ -37,10 +46,14 @@ from .const import (
     MAX_MOTOR_WHEEL_SPEED_MMPS,
     MIN_MOTOR_DURATION_SECONDS,
     PLATFORMS,
+    SERVICE_ADD_FACE,
+    SERVICE_DELETE_FACE,
     SERVICE_DELETE_PHOTO,
     SERVICE_DRIVE_WHEELS,
+    SERVICE_LIST_FACES,
     SERVICE_MOVE_HEAD,
     SERVICE_MOVE_LIFT,
+    SERVICE_RENAME_FACE,
     SERVICE_SAY_TEXT,
     SERVICE_SET_EYE_COLOR,
     SERVICE_STOP_ALL_MOTORS,
@@ -100,6 +113,50 @@ _DELETE_PHOTO_SERVICE_SCHEMA = vol.Schema(
         vol.Required(ATTR_PHOTO_ID): _validate_photo_id,
     }
 )
+
+
+def _validate_face_id(value: Any) -> int:
+    if type(value) is not int or not 1 <= value <= 2147483647:
+        raise vol.Invalid("Face ID must be an integer between 1 and 2147483647")
+    return value
+
+
+def _validate_face_name(value: Any) -> str:
+    if (
+        not isinstance(value, str)
+        or not value.strip()
+        or value != value.strip()
+        or not value.isprintable()
+    ):
+        raise vol.Invalid(
+            "Face name must be nonempty printable text without outer whitespace"
+        )
+    return value
+
+
+_FACE_SCHEMAS = {
+    SERVICE_LIST_FACES: vol.Schema({vol.Required(ATTR_DEVICE_ID): cv.string}),
+    SERVICE_ADD_FACE: vol.Schema(
+        {
+            vol.Required(ATTR_DEVICE_ID): cv.string,
+            vol.Required(ATTR_FACE_NAME): _validate_face_name,
+            vol.Required(ATTR_FACE_CONSENT): vol.All(bool, vol.In([True])),
+        }
+    ),
+    SERVICE_RENAME_FACE: vol.Schema(
+        {
+            vol.Required(ATTR_DEVICE_ID): cv.string,
+            vol.Required(ATTR_FACE_ID): _validate_face_id,
+            vol.Required(ATTR_NEW_FACE_NAME): _validate_face_name,
+        }
+    ),
+    SERVICE_DELETE_FACE: vol.Schema(
+        {
+            vol.Required(ATTR_DEVICE_ID): cv.string,
+            vol.Required(ATTR_FACE_ID): _validate_face_id,
+        }
+    ),
+}
 
 
 def _motor_range(minimum: float, maximum: float) -> Callable[[Any], float]:
@@ -353,6 +410,75 @@ async def _async_photo_options_updated(hass: HomeAssistant, entry: ConfigEntry) 
         await hass.config_entries.async_reload(entry.entry_id)
 
 
+async def _async_handle_face_service(
+    hass: HomeAssistant, service: str, call_data: ServiceData
+) -> ServiceResponse | None:
+    device_id = _extract_device_id(call_data)
+    if not device_id:
+        raise ServiceValidationError(
+            "Select exactly one Vector device for face management"
+        )
+    coordinator = _resolve_target_coordinator(
+        hass=hass,
+        coordinators=_get_or_create_domain_data(hass)["coordinators"],
+        device_id=device_id,
+    )
+    if service == SERVICE_LIST_FACES:
+        return await coordinator.async_run_face_command(service)
+    if service == SERVICE_ADD_FACE:
+        return await coordinator.async_run_face_command(
+            service, name=call_data[ATTR_FACE_NAME]
+        )
+    if service == SERVICE_RENAME_FACE:
+        return await coordinator.async_run_face_command(
+            service, face_id=call_data[ATTR_FACE_ID], name=call_data[ATTR_NEW_FACE_NAME]
+        )
+    if service == SERVICE_DELETE_FACE:
+        return await coordinator.async_run_face_command(
+            service, face_id=call_data[ATTR_FACE_ID]
+        )
+    raise ServiceValidationError("Unsupported face management action")
+
+
+def _sync_face_services(hass: HomeAssistant) -> None:
+    coordinators = _get_or_create_domain_data(hass)["coordinators"]
+    enabled = any(
+        coordinator.face_management_enabled for coordinator in coordinators.values()
+    )
+
+    def handler_for(service: str):
+        async def handler(call: ServiceCall) -> ServiceResponse | None:
+            return await _async_handle_face_service(hass, service, call.data)
+
+        return handler
+
+    for service, schema in _FACE_SCHEMAS.items():
+        registered = hass.services.has_service(DOMAIN, service)
+        if enabled and not registered:
+            hass.services.async_register(
+                DOMAIN,
+                service,
+                handler_for(service),
+                schema=schema,
+                supports_response=(
+                    SupportsResponse.ONLY
+                    if service == SERVICE_LIST_FACES
+                    else SupportsResponse.NONE
+                ),
+            )
+        elif not enabled and registered:
+            hass.services.async_remove(DOMAIN, service)
+
+
+async def _async_face_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    if entry.runtime_data is None:
+        return
+    coordinator = entry.runtime_data["coordinator"]
+    _sync_face_services(hass)
+    if not coordinator.face_management_enabled:
+        await coordinator.async_cancel_face_command()
+
+
 async def _async_handle_motor_service(
     hass: HomeAssistant, service: str, call_data: ServiceData
 ) -> None:
@@ -446,6 +572,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _sync_motor_services(hass)
     entry.async_on_unload(entry.add_update_listener(_async_photo_options_updated))
     _sync_photo_service(hass)
+    entry.async_on_unload(entry.add_update_listener(_async_face_options_updated))
+    _sync_face_services(hass)
 
     if not hass.services.has_service(DOMAIN, SERVICE_SAY_TEXT):
         async def _async_say_text_service(call: ServiceCall) -> None:
@@ -498,6 +626,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             coordinators.pop(entry.entry_id, None)
             _sync_motor_services(hass)
             _sync_photo_service(hass)
+            _sync_face_services(hass)
             if not coordinators:
                 hass.services.async_remove(DOMAIN, SERVICE_SAY_TEXT)
                 hass.services.async_remove(DOMAIN, SERVICE_SET_EYE_COLOR)
