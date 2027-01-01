@@ -42,6 +42,7 @@ from .const import (
     ATTR_SPEED_RAD_PER_SEC,
     ATTR_TEXT,
     ATTR_USE_VECTOR_VOICE,
+    CONNECTION_OPTION_KEYS,
     DOMAIN,
     MAX_MOTOR_DURATION_SECONDS,
     MAX_MOTOR_JOINT_SPEED_RAD_PER_SEC,
@@ -72,6 +73,7 @@ class VectorRuntimeData(TypedDict):
     coordinator: VectorCoordinator
     start_task: asyncio.Task[None] | None
     photo_management_at_setup: bool
+    connection_data_at_setup: dict[str, Any]
 
 
 class VectorDomainData(TypedDict):
@@ -608,6 +610,44 @@ async def _async_motor_options_updated(hass: HomeAssistant, entry: ConfigEntry) 
     _sync_motor_services(hass)
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Move legacy connection options into config entry data."""
+    if entry.version != 1:
+        return False
+
+    if entry.minor_version < 2:
+        data = dict(entry.data)
+        options = dict(entry.options)
+        for key in CONNECTION_OPTION_KEYS:
+            if key in options:
+                data[key] = options.pop(key)
+        hass.config_entries.async_update_entry(
+            entry, data=data, options=options, minor_version=2
+        )
+
+    return True
+
+
+async def _async_config_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Reload connection or photo changes, otherwise apply feature settings."""
+    runtime = entry.runtime_data
+    if runtime is None:
+        return
+    coordinator = runtime["coordinator"]
+    if dict(entry.data) != runtime["connection_data_at_setup"]:
+        if not coordinator.photo_management_enabled:
+            _sync_photo_service(hass)
+        await hass.config_entries.async_reload(entry.entry_id)
+        return
+    if coordinator.photo_management_enabled != runtime["photo_management_at_setup"]:
+        await _async_photo_options_updated(hass, entry)
+        return
+
+    await _async_motor_options_updated(hass, entry)
+    await _async_face_options_updated(hass, entry)
+    await _async_audio_options_updated(hass, entry)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Vector from a config entry."""
     coordinator = VectorCoordinator(hass, entry)
@@ -632,16 +672,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "coordinator": coordinator,
         "start_task": None,
         "photo_management_at_setup": coordinator.photo_management_enabled,
+        "connection_data_at_setup": dict(entry.data),
     }
     domain_data = _get_or_create_domain_data(hass)
     domain_data["coordinators"][entry.entry_id] = coordinator
-    entry.async_on_unload(entry.add_update_listener(_async_motor_options_updated))
+    entry.async_on_unload(entry.add_update_listener(_async_config_entry_updated))
     _sync_motor_services(hass)
-    entry.async_on_unload(entry.add_update_listener(_async_photo_options_updated))
     _sync_photo_service(hass)
-    entry.async_on_unload(entry.add_update_listener(_async_face_options_updated))
     _sync_face_services(hass)
-    entry.async_on_unload(entry.add_update_listener(_async_audio_options_updated))
     _sync_audio_service(hass)
 
     if not hass.services.has_service(DOMAIN, SERVICE_SAY_TEXT):

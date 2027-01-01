@@ -26,6 +26,7 @@ from .const import (
     CONF_PHOTO_MANAGEMENT,
     CONF_ROBOT_NAME,
     CONF_SERIAL,
+    CONNECTION_OPTION_KEYS,
     DOMAIN,
 )
 
@@ -47,6 +48,7 @@ class VectorConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Vector."""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         """Initialize config flow."""
@@ -176,6 +178,16 @@ class VectorConfigFlow(ConfigFlow, domain=DOMAIN):
             normalized, errors = self._normalize_form_data(user_input)
             if not errors:
                 data = self._entry_data_from_normalized(normalized)
+                options = {
+                    key: value
+                    for key, value in reconfigure_entry.options.items()
+                    if key not in CONNECTION_OPTION_KEYS
+                }
+                update = (
+                    self.async_update_and_abort
+                    if reconfigure_entry.update_listeners
+                    else self.async_update_reload_and_abort
+                )
                 if (
                     data[CONF_ROBOT_NAME].lower()
                     != reconfigure_entry.data[CONF_ROBOT_NAME].lower()
@@ -183,18 +195,19 @@ class VectorConfigFlow(ConfigFlow, domain=DOMAIN):
                     unique_id = await self._async_set_robot_identity(
                         data[CONF_ROBOT_NAME], reconfigure_entry=reconfigure_entry
                     )
-                    return self.async_update_reload_and_abort(
-                        reconfigure_entry, unique_id=unique_id, data_updates=data
+                    return update(
+                        reconfigure_entry,
+                        unique_id=unique_id,
+                        data=data,
+                        options=options,
                     )
-                return self.async_update_reload_and_abort(
-                    reconfigure_entry,
-                    data_updates=data,
-                )
+                return update(reconfigure_entry, data=data, options=options)
 
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self.add_suggested_values_to_schema(
-                USER_DATA_SCHEMA, reconfigure_entry.data
+                USER_DATA_SCHEMA,
+                {**reconfigure_entry.data, **reconfigure_entry.options},
             ),
             errors=errors,
         )
@@ -288,101 +301,35 @@ class VectorConfigFlow(ConfigFlow, domain=DOMAIN):
 class VectorOptionsFlow(OptionsFlow):
     """Handle Vector options."""
 
-    def _is_valid_host(self, host: str) -> bool:
-        """Validate that host is an IP address or hostname."""
-        try:
-            ipaddress.ip_address(host)
-            return True
-        except ValueError:
-            return bool(HOST_RE.match(host))
-
-    def _normalize_form_data(
-        self, user_input: dict[str, Any]
-    ) -> tuple[dict[str, str | None], dict[str, str]]:
-        """Normalize options data and return validation errors."""
-        host = user_input[CONF_HOST].strip()
-        serial = user_input.get(CONF_SERIAL, "").strip().lower() or None
-        email = user_input.get(CONF_EMAIL, "").strip() or None
-        password = user_input.get(CONF_PASSWORD, "").strip() or None
-
-        errors: dict[str, str] = {}
-        if not self._is_valid_host(host):
-            errors["base"] = "invalid_host"
-        elif bool(email) != bool(password):
-            errors["base"] = "official_credentials_incomplete"
-
-        return {
-            CONF_HOST: host,
-            CONF_SERIAL: serial,
-            CONF_EMAIL: email,
-            CONF_PASSWORD: password,
-        }, errors
-
-    def _options_from_normalized(
-        self, normalized: dict[str, str | None]
-    ) -> dict[str, str]:
-        """Build options payload from normalized values."""
-        options: dict[str, str] = {
-            CONF_HOST: normalized[CONF_HOST] or "",
-        }
-        if normalized[CONF_SERIAL]:
-            options[CONF_SERIAL] = normalized[CONF_SERIAL]
-        if normalized[CONF_EMAIL]:
-            options[CONF_EMAIL] = normalized[CONF_EMAIL]
-        if normalized[CONF_PASSWORD]:
-            options[CONF_PASSWORD] = normalized[CONF_PASSWORD]
-        return options
-
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage Vector options."""
-        errors: dict[str, str] = {}
-        combined_values = {**self.config_entry.data, **self.config_entry.options}
-        has_credentials = bool(combined_values.get(CONF_EMAIL)) and bool(
-            combined_values.get(CONF_PASSWORD)
+        """Manage opt-in features."""
+        features = (
+            CONF_EXPERT_MOTOR_CONTROL,
+            CONF_PHOTO_MANAGEMENT,
+            CONF_FACE_MANAGEMENT,
+            CONF_AUDIO_PLAYBACK,
         )
-        options_schema_dict: dict[Any, Any] = {
-            vol.Required(CONF_HOST): str,
-            vol.Optional(CONF_SERIAL): str,
-            vol.Optional(CONF_EXPERT_MOTOR_CONTROL, default=False): bool,
-            vol.Optional(CONF_PHOTO_MANAGEMENT, default=False): bool,
-            vol.Optional(CONF_FACE_MANAGEMENT, default=False): bool,
-            vol.Optional(CONF_AUDIO_PLAYBACK, default=False): bool,
-        }
-        if has_credentials:
-            options_schema_dict[vol.Optional(CONF_EMAIL)] = str
-            options_schema_dict[vol.Optional(CONF_PASSWORD)] = str
-        options_schema = vol.Schema(options_schema_dict)
-
         if user_input is not None:
-            normalized, errors = self._normalize_form_data(user_input)
-            if not errors:
-                options = self._options_from_normalized(normalized)
-                return self.async_create_entry(
-                    title="",
-                    data={
-                        **options,
-                        CONF_EXPERT_MOTOR_CONTROL: user_input.get(
-                            CONF_EXPERT_MOTOR_CONTROL, False
-                        ) is True,
-                        CONF_PHOTO_MANAGEMENT: user_input.get(
-                            CONF_PHOTO_MANAGEMENT, False
-                        ) is True,
-                        CONF_FACE_MANAGEMENT: user_input.get(
-                            CONF_FACE_MANAGEMENT, False
-                        ) is True,
-                        CONF_AUDIO_PLAYBACK: user_input.get(
-                            CONF_AUDIO_PLAYBACK, False
-                        ) is True,
+            return self.async_create_entry(
+                title="",
+                data={
+                    **{
+                        key: value
+                        for key, value in self.config_entry.options.items()
+                        if key not in CONNECTION_OPTION_KEYS
                     },
-                )
+                    **{key: user_input.get(key, False) is True for key in features},
+                },
+            )
 
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                options_schema,
-                combined_values,
+                vol.Schema(
+                    {vol.Optional(key, default=False): bool for key in features}
+                ),
+                self.config_entry.options,
             ),
-            errors=errors,
         )

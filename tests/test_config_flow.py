@@ -146,21 +146,24 @@ def test_discovery_honors_legacy_ignored_entry() -> None:
 
 
 def test_reconfigure_updates_unique_id_when_robot_name_changes() -> None:
-    entry = SimpleNamespace(unique_id="vector-abcd", data=_user_input())
+    entry = SimpleNamespace(
+        unique_id="vector-abcd", data=_user_input(), options={}, update_listeners=True
+    )
     flow = VectorConfigFlow()
     _prepare_flow(flow, entry)
     flow._get_reconfigure_entry = Mock(return_value=entry)
-    flow.async_update_reload_and_abort = Mock()
+    flow.async_update_and_abort = Mock()
 
     asyncio.run(
         flow.async_step_reconfigure(_user_input(**{CONF_ROBOT_NAME: "Vector-9876"}))
     )
 
     flow.async_set_unique_id.assert_awaited_once_with("vector-9876")
-    flow.async_update_reload_and_abort.assert_called_once_with(
+    flow.async_update_and_abort.assert_called_once_with(
         entry,
         unique_id="vector-9876",
-        data_updates={
+        options={},
+        data={
             CONF_ROBOT_NAME: "Vector-9876",
             CONF_HOST: "192.168.1.10",
             CONF_SERIAL: "00a1",
@@ -329,127 +332,58 @@ def test_async_step_dhcp_requires_confirmation_for_vector_hostname() -> None:
     assert setup_result["data"][CONF_HOST] == "192.168.1.16"
 
 
-def test_options_flow_creates_options_and_normalizes_serial() -> None:
+def test_reconfigure_replaces_connection_data_and_preserves_feature_options() -> None:
     entry = SimpleNamespace(
-        entry_id="entry-1",
-        data=_user_input(),
-        options={},
-        title="Vector-ABCD",
+        unique_id="vector-abcd",
+        data=_user_input(**{CONF_EMAIL: "old@example.com", CONF_PASSWORD: "old"}),
+        options={CONF_HOST: "stale.local", CONF_PHOTO_MANAGEMENT: True},
+        update_listeners=True,
     )
-    flow = VectorOptionsFlow()
-    flow.hass = SimpleNamespace(
-        config_entries=SimpleNamespace(async_get_known_entry=lambda _entry_id: entry)
-    )
-    flow.handler = entry.entry_id
-
-    result = asyncio.run(
-        flow.async_step_init(
-            _user_input(
-                **{
-                    CONF_HOST: "vector-abcd.local",
-                    CONF_SERIAL: "00B2",
-                }
-            )
+    flow = VectorConfigFlow()
+    _prepare_flow(flow, entry)
+    flow._get_reconfigure_entry = Mock(return_value=entry)
+    flow.async_update_and_abort = Mock()
+    asyncio.run(
+        flow.async_step_reconfigure(
+            _user_input(**{CONF_HOST: "new.local", CONF_SERIAL: ""})
         )
     )
-
-    assert result["type"] == "create_entry"
-    assert result["data"][CONF_HOST] == "vector-abcd.local"
-    assert result["data"][CONF_SERIAL] == "00b2"
-    assert result["data"][CONF_EXPERT_MOTOR_CONTROL] is False
-    assert result["data"][CONF_PHOTO_MANAGEMENT] is False
-    assert result["data"][CONF_FACE_MANAGEMENT] is False
-    assert result["data"][CONF_AUDIO_PLAYBACK] is False
+    flow.async_set_unique_id.assert_not_awaited()
+    flow.async_update_and_abort.assert_called_once_with(
+        entry,
+        data={CONF_ROBOT_NAME: "Vector-ABCD", CONF_HOST: "new.local"},
+        options={CONF_PHOTO_MANAGEMENT: True},
+    )
 
 
-def test_options_flow_rejects_incomplete_credentials() -> None:
+def test_reconfigure_unloaded_entry_schedules_reload() -> None:
     entry = SimpleNamespace(
-        entry_id="entry-1",
-        data=_user_input(),
-        options={},
-        title="Vector-ABCD",
+        unique_id="vector-abcd", data=_user_input(), options={}, update_listeners=[]
+    )
+    flow = VectorConfigFlow()
+    _prepare_flow(flow, entry)
+    flow._get_reconfigure_entry = Mock(return_value=entry)
+    flow.async_update_reload_and_abort = Mock()
+    asyncio.run(flow.async_step_reconfigure(_user_input()))
+    flow.async_update_reload_and_abort.assert_called_once()
+
+
+def test_options_flow_only_shows_opt_in_features() -> None:
+    entry = SimpleNamespace(
+        entry_id="entry-1", data=_user_input(), options={}, title="Vector-ABCD"
     )
     flow = VectorOptionsFlow()
     flow.hass = SimpleNamespace(
         config_entries=SimpleNamespace(async_get_known_entry=lambda _entry_id: entry)
     )
     flow.handler = entry.entry_id
-
-    result = asyncio.run(
-        flow.async_step_init(
-            _user_input(
-                **{
-                    CONF_EMAIL: "user@example.com",
-                    CONF_PASSWORD: "",
-                }
-            )
-        )
-    )
-
-    assert result["type"] == "form"
-    assert result["errors"]["base"] == "official_credentials_incomplete"
-
-
-def test_options_flow_hides_credentials_when_not_preconfigured() -> None:
-    entry = SimpleNamespace(
-        entry_id="entry-1",
-        data={
-            CONF_ROBOT_NAME: "Vector-ABCD",
-            CONF_HOST: "192.168.1.10",
-        },
-        options={},
-        title="Vector-ABCD",
-    )
-    flow = VectorOptionsFlow()
-    flow.hass = SimpleNamespace(
-        config_entries=SimpleNamespace(async_get_known_entry=lambda _entry_id: entry)
-    )
-    flow.handler = entry.entry_id
-
     result = asyncio.run(flow.async_step_init())
-    schema = result["data_schema"].schema
-    field_names = {
-        key.schema
-        for key in schema
-        if hasattr(key, "schema") and isinstance(key.schema, str)
+    assert {key.schema for key in result["data_schema"].schema} == {
+        CONF_EXPERT_MOTOR_CONTROL,
+        CONF_PHOTO_MANAGEMENT,
+        CONF_FACE_MANAGEMENT,
+        CONF_AUDIO_PLAYBACK,
     }
-
-    assert CONF_HOST in field_names
-    assert CONF_SERIAL in field_names
-    assert CONF_EMAIL not in field_names
-    assert CONF_PASSWORD not in field_names
-
-
-def test_options_flow_shows_credentials_when_preconfigured() -> None:
-    entry = SimpleNamespace(
-        entry_id="entry-1",
-        data={
-            CONF_ROBOT_NAME: "Vector-ABCD",
-            CONF_HOST: "192.168.1.10",
-            CONF_EMAIL: "user@example.com",
-            CONF_PASSWORD: "secret",
-        },
-        options={},
-        title="Vector-ABCD",
-    )
-    flow = VectorOptionsFlow()
-    flow.hass = SimpleNamespace(
-        config_entries=SimpleNamespace(async_get_known_entry=lambda _entry_id: entry)
-    )
-    flow.handler = entry.entry_id
-
-    result = asyncio.run(flow.async_step_init())
-    schema = result["data_schema"].schema
-    field_names = {
-        key.schema
-        for key in schema
-        if hasattr(key, "schema") and isinstance(key.schema, str)
-    }
-
-    assert CONF_HOST in field_names
-    assert CONF_SERIAL in field_names
-    assert CONF_EMAIL in field_names
-    assert CONF_PASSWORD in field_names
 
 
 def test_options_flow_enables_expert_motor_control_explicitly() -> None:

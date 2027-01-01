@@ -17,12 +17,17 @@ class FakeCoordinator:
 
     def __init__(self, hass, entry) -> None:  # type: ignore[no-untyped-def]
         del hass
-        self.expert_motor_control_enabled = entry.options.get("expert_motor_control", False)
+        self.expert_motor_control_enabled = entry.options.get(
+            "expert_motor_control", False
+        )
         self.photo_management_enabled = entry.options.get("photo_management", False)
         self.face_management_enabled = entry.options.get("face_management", False)
         self.audio_playback_enabled = entry.options.get("audio_playback", False)
         self.async_validate_connection = AsyncMock()
         self.async_shutdown = AsyncMock()
+        self.async_cancel_motor_command = AsyncMock()
+        self.async_cancel_face_command = AsyncMock()
+        self.async_cancel_audio = AsyncMock()
 
     async def async_start_runtime(self) -> None:
         return None
@@ -58,6 +63,8 @@ def _hass() -> SimpleNamespace:
         config_entries=SimpleNamespace(
             async_forward_entry_setups=AsyncMock(),
             async_unload_platforms=AsyncMock(return_value=True),
+            async_reload=AsyncMock(return_value=True),
+            async_update_entry=Mock(),
         ),
         services=FakeServices(),
         async_create_background_task=_create_background_task,
@@ -108,3 +115,61 @@ def test_async_setup_entry_raises_not_ready_on_validation_error(
 
     assert entry.runtime_data is None
     hass.config_entries.async_forward_entry_setups.assert_not_called()
+
+
+def test_migration_preserves_effective_legacy_connection_and_features():
+    hass = _hass()
+    entry = _entry()
+    entry.version = 1
+    entry.minor_version = 1
+    entry.data = {"robot_name": "Vector-ABCD", "host": "old.local", "serial": "00a1"}
+    entry.options = {
+        "host": "new.local",
+        "email": "user@example.com",
+        "password": "secret",
+        "photo_management": True,
+        "unknown": 1,
+    }
+
+    assert asyncio.run(vector_init.async_migrate_entry(hass, entry))
+    hass.config_entries.async_update_entry.assert_called_once_with(
+        entry,
+        data={
+            "robot_name": "Vector-ABCD",
+            "host": "new.local",
+            "serial": "00a1",
+            "email": "user@example.com",
+            "password": "secret",
+        },
+        options={"photo_management": True, "unknown": 1},
+        minor_version=2,
+    )
+
+
+def test_connection_and_photo_change_reload_once(monkeypatch):
+    hass = _hass()
+    entry = _entry()
+    monkeypatch.setattr(vector_init, "VectorCoordinator", FakeCoordinator)
+
+    async def run():
+        await vector_init.async_setup_entry(hass, entry)
+        entry.data["host"] = "new.local"
+        entry.runtime_data["coordinator"].photo_management_enabled = True
+        await vector_init._async_config_entry_updated(hass, entry)
+
+    asyncio.run(run())
+    hass.config_entries.async_reload.assert_awaited_once_with(entry.entry_id)
+
+
+def test_feature_only_change_does_not_reload(monkeypatch):
+    hass = _hass()
+    entry = _entry()
+    monkeypatch.setattr(vector_init, "VectorCoordinator", FakeCoordinator)
+
+    async def run():
+        await vector_init.async_setup_entry(hass, entry)
+        entry.runtime_data["coordinator"].face_management_enabled = True
+        await vector_init._async_config_entry_updated(hass, entry)
+
+    asyncio.run(run())
+    hass.config_entries.async_reload.assert_not_awaited()

@@ -1705,7 +1705,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         if self._robot_config is not None:
             return self._robot_config
 
-        entry_data = {**self.entry.data, **self.entry.options}
+        entry_data = self.entry.data
 
         host = (entry_data.get(CONF_HOST) or "").strip()
         robot_name = (entry_data.get(CONF_ROBOT_NAME) or "").strip()

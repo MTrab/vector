@@ -66,6 +66,8 @@ You can use either of these modes:
 4. Discovery is supported via DHCP and Zeroconf/mDNS when available.
 5. Finish setup.
 
+To change the robot host, serial number or DDL cloud credentials, select **Reconfigure** on the integration entry. Use **Configure** for optional features.
+
 ## Enabling Optional Entities
 
 Some entities are disabled by default to keep dashboards clean.
