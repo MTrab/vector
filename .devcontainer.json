@@ -19,8 +19,7 @@
 				"github.vscode-pull-request-github",
 				"ryanluker.vscode-coverage-gutters",
 				"ms-python.vscode-pylance",
-				"ms-python.isort",
-				"ms-python.black-formatter"
+				"charliermarsh.ruff"
 			],
 			"settings": {
 				"files.eol": "\n",
@@ -28,9 +27,6 @@
 				"terminal.integrated.shell.linux": "/bin/bash",
 				"python.defaultInterpreterPath": "/usr/bin/python3",
 				"python.analysis.autoSearchPaths": false,
-				"python.linting.pylintEnabled": true,
-				"python.linting.enabled": true,
-				"python.formatting.provider": "black",
 				"editor.formatOnPaste": false,
 				"editor.formatOnSave": true,
 				"editor.formatOnType": true,
