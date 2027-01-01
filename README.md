@@ -141,3 +141,29 @@ This project is under active development. Behavior and exposed entities may impr
 ## Support
 
 - Issues and feature requests: https://github.com/MTrab/vector/issues
+
+## Expert motor control
+
+Direct motor actions are disabled by default. Enable **Expert motor control**
+in the integration's options for the specific robot. The actions require a
+Vector device ID and an explicit duration:
+
+| Action | Parameters | Limits |
+| --- | --- | --- |
+| `vector.drive_wheels` | `left_wheel_mmps`, `right_wheel_mmps`, `duration` | ±50 mm/s, 0.05–1 s |
+| `vector.move_head` | `speed_rad_per_sec`, `duration` | ±1 rad/s, 0.05–1 s |
+| `vector.move_lift` | `speed_rad_per_sec`, `duration` | ±1 rad/s, 0.05–1 s |
+| `vector.stop_all_motors` | none beyond `device_id` | Cancels active movement and attempts a stop |
+
+Use only while supervising Vector on a clear floor away from drops, stairs,
+people, pets and obstacles. Keep fingers clear of moving parts. Do not rely on
+cliff detection or remote control as a safety system. The integration requests
+normal behavior control, limits each command, attempts to stop all motors, and
+releases control. Motor RPCs are not retried automatically. If a stop is not acknowledged,
+new motor commands are blocked until an explicit stop succeeds. A physical stop
+cannot be guaranteed if the robot or network disconnects or Home Assistant
+crashes; keep Vector within reach and be ready to intervene. Do not use
+unattended or leave a movement automation running.
+
+The optional [touch control card](docs/expert-control-card.md) sends short
+pulses to these actions while held; it does not create any button entities.

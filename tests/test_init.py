@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from homeassistant.exceptions import ConfigEntryNotReady
@@ -16,7 +16,8 @@ class FakeCoordinator:
     """Coordinator test double for setup flow tests."""
 
     def __init__(self, hass, entry) -> None:  # type: ignore[no-untyped-def]
-        del hass, entry
+        del hass
+        self.expert_motor_control_enabled = entry.options.get("expert_motor_control", False)
         self.async_validate_connection = AsyncMock()
         self.async_shutdown = AsyncMock()
 
@@ -65,6 +66,9 @@ def _entry(entry_id: str = "entry-1") -> SimpleNamespace:
         entry_id=entry_id,
         data={"robot_name": "Vector-ABCD"},
         runtime_data=None,
+        options={},
+        async_on_unload=Mock(),
+        add_update_listener=Mock(),
     )
 
 

@@ -12,19 +12,25 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, MAX_LENGTH_STATE_STATE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
     CONF_EMAIL,
+    CONF_EXPERT_MOTOR_CONTROL,
     CONF_HOST,
     CONF_ROBOT_NAME,
     CONF_SERIAL,
     EXCLUDED_ACTIVITY_STATUS_FLAGS,
     EYE_COLOR_PRESET_OPTIONS,
     MASTER_VOLUME_OPTIONS,
+    MOTOR_RPC_TIMEOUT_SECONDS,
     QUICK_ACTION_INTENTS,
     ROBOT_PREFERENCE_OPTIONS,
     ROBOT_PREFERENCE_TEXT_FIELDS,
+    SERVICE_DRIVE_WHEELS,
+    SERVICE_MOVE_HEAD,
+    SERVICE_MOVE_LIFT,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -130,6 +136,11 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self._nav_map_frame_event = asyncio.Event()
         self._nav_map_listeners: set[Callable[[], None]] = set()
         self._settings_lock = asyncio.Lock()
+        self._motor_behavior_lock = asyncio.Lock()
+        self._motor_stop_lock = asyncio.Lock()
+        self._motor_task: asyncio.Task[None] | None = None
+        self._motor_shutdown = False
+        self._motor_stop_unacknowledged = False
         self._auth_backoff_delay_seconds = _AUTH_BACKOFF_BASE_DELAY_SECONDS
         self._auth_backoff_lock = asyncio.Lock()
 
@@ -277,6 +288,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
 
     async def async_shutdown(self) -> None:
         """Disconnect active client resources."""
+        self._motor_shutdown = True
+        await self.async_cancel_motor_command()
         await super().async_shutdown()
         if self._telemetry_poll_task is not None:
             self._telemetry_poll_task.cancel()
@@ -770,7 +783,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
 
             await client.rpc("SayText", request, timeout=_DEFAULT_TIMEOUT_SECONDS)
 
-        await self._async_execute_with_auth_retry("say text", _apply)
+        async with self._motor_behavior_lock:
+            await self._async_execute_with_auth_retry("say text", _apply)
 
     async def _async_wait_until_awake_for_say_text(self, *, timeout: float) -> bool:
         """Wait until robot is no longer in sleeping activity state."""
@@ -880,7 +894,97 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 timeout=_DEFAULT_TIMEOUT_SECONDS,
             )
 
-        await self._async_execute_with_auth_retry("quick action", _apply)
+        async with self._motor_behavior_lock:
+            await self._async_execute_with_auth_retry("quick action", _apply)
+
+    @property
+    def expert_motor_control_enabled(self) -> bool:
+        """Return whether direct motor control is enabled for this robot."""
+        return self.entry.options.get(CONF_EXPERT_MOTOR_CONTROL) is True
+
+    def _motor_client(self) -> Any:
+        """Require an existing connection; never reconnect to execute stale input."""
+        if self._client is None or not self._client.connected:
+            raise HomeAssistantError("Vector is not connected")
+        return self._client
+
+    async def async_run_motor_command(
+        self, service: str, duration: float, parameters: dict[str, float]
+    ) -> None:
+        """Run one bounded motor command without queuing or retrying."""
+        if not self.expert_motor_control_enabled or self._motor_shutdown:
+            raise ServiceValidationError("Expert motor control is disabled for this Vector")
+        if self._motor_stop_unacknowledged:
+            raise ServiceValidationError(
+                "Previous motor stop was not acknowledged. Check Vector and call stop before moving again."
+            )
+        if (
+            self._motor_behavior_lock.locked()
+            or self._motor_stop_lock.locked()
+            or self._motor_task is not None
+        ):
+            raise ServiceValidationError("Vector already has a motor or behavior command")
+
+        client = self._motor_client()
+        methods = {
+            SERVICE_DRIVE_WHEELS: client.drive_wheels_for,
+            SERVICE_MOVE_HEAD: client.move_head_for,
+            SERVICE_MOVE_LIFT: client.move_lift_for,
+        }
+        if service not in methods:
+            raise ServiceValidationError("Unsupported motor command")
+
+        async with self._motor_behavior_lock:
+            task = asyncio.create_task(
+                methods[service](
+                    duration=duration, timeout=MOTOR_RPC_TIMEOUT_SECONDS, **parameters
+                )
+            )
+            self._motor_task = task
+            try:
+                await task
+            except asyncio.CancelledError:
+                # The stop action cancels the motor task, not the service caller.
+                if asyncio.current_task().cancelling():
+                    raise
+            finally:
+                if client.motor_stop_unacknowledged:
+                    self._motor_stop_unacknowledged = True
+                self._motor_task = None
+
+    async def _async_cancel_active_motor_command(self) -> bool:
+        """Cancel an active motor command and wait for its stop/release cleanup."""
+        task = self._motor_task
+        if task is None or task.done():
+            return False
+        if not task.cancelling():
+            task.cancel()
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        return True
+
+    async def async_cancel_motor_command(self) -> None:
+        """Cancel active movement when disabling, unloading or resetting the client."""
+        async with self._motor_stop_lock:
+            try:
+                await self._async_cancel_active_motor_command()
+            except Exception:
+                _LOGGER.warning("Vector motor stop could not be confirmed", exc_info=True)
+
+    async def async_stop_motors(self) -> None:
+        """Stop the current motor command, or explicitly stop an idle robot."""
+        if not self.expert_motor_control_enabled or self._motor_shutdown:
+            raise ServiceValidationError("Expert motor control is disabled for this Vector")
+        async with self._motor_stop_lock:
+            if await self._async_cancel_active_motor_command():
+                return
+            self._motor_stop_unacknowledged = True
+            client = self._motor_client()
+            await client.stop_motors(timeout=MOTOR_RPC_TIMEOUT_SECONDS)
+            self._motor_stop_unacknowledged = False
 
     async def async_set_eye_color_preset(self, value: str) -> None:
         """Update robot eye color preset and push state update."""
@@ -1299,6 +1403,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     async def _async_reset_client(self, *, clear_robot_config: bool) -> None:
         client = self._client
         self._client = None
+        await self.async_cancel_motor_command()
         if clear_robot_config:
             self._robot_config = None
         if self._telemetry_filter is not None and hasattr(

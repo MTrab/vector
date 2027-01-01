@@ -593,6 +593,7 @@ def test_trigger_quick_action_falls_back_to_unary_path_when_stub_lacks_rpc() -> 
     import asyncio
 
     coordinator = object.__new__(VectorCoordinator)
+    coordinator._motor_behavior_lock = asyncio.Lock()
 
     class FakeStub:
         pass
@@ -640,6 +641,7 @@ def test_trigger_quick_action_retries_once_on_unauthenticated_error() -> None:
     import asyncio
 
     coordinator = object.__new__(VectorCoordinator)
+    coordinator._motor_behavior_lock = asyncio.Lock()
 
     class FakeStub:
         pass
@@ -701,6 +703,7 @@ def test_say_text_uses_behavior_control_before_sending_request() -> None:
     import asyncio
 
     coordinator = object.__new__(VectorCoordinator)
+    coordinator._motor_behavior_lock = asyncio.Lock()
 
     class FakeSayTextRequest:
         def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
@@ -791,6 +794,7 @@ def test_say_text_retries_after_sleep_when_control_not_granted() -> None:
     import asyncio
 
     coordinator = object.__new__(VectorCoordinator)
+    coordinator._motor_behavior_lock = asyncio.Lock()
     coordinator.current_activity = "sleeping"
 
     class FakeSayTextRequest:

@@ -46,3 +46,106 @@ set_eye_color:
       required: false
       selector:
         device:
+
+drive_wheels:
+  name: Drive wheels
+  description: Expert-only bounded wheel movement. Use only on a clear floor while supervising Vector.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector
+    left_wheel_mmps:
+      required: true
+      selector:
+        number:
+          min: -50
+          max: 50
+          step: 1
+          unit_of_measurement: mm/s
+          mode: box
+    right_wheel_mmps:
+      required: true
+      selector:
+        number:
+          min: -50
+          max: 50
+          step: 1
+          unit_of_measurement: mm/s
+          mode: box
+    duration:
+      required: true
+      selector:
+        number:
+          min: 0.05
+          max: 1
+          step: 0.05
+          unit_of_measurement: s
+          mode: box
+
+move_head:
+  name: Move head
+  description: Expert-only bounded head movement. Keep fingers clear.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector
+    speed_rad_per_sec:
+      required: true
+      selector:
+        number:
+          min: -1
+          max: 1
+          step: 0.1
+          unit_of_measurement: rad/s
+          mode: box
+    duration:
+      required: true
+      selector:
+        number:
+          min: 0.05
+          max: 1
+          step: 0.05
+          unit_of_measurement: s
+          mode: box
+
+move_lift:
+  name: Move lift
+  description: Expert-only bounded lift movement. Keep fingers clear.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector
+    speed_rad_per_sec:
+      required: true
+      selector:
+        number:
+          min: -1
+          max: 1
+          step: 0.1
+          unit_of_measurement: rad/s
+          mode: box
+    duration:
+      required: true
+      selector:
+        number:
+          min: 0.05
+          max: 1
+          step: 0.05
+          unit_of_measurement: s
+          mode: box
+
+stop_all_motors:
+  name: Stop all motors
+  description: Cancel the active expert command and attempt to stop Vector's motors.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector

@@ -7,13 +7,24 @@ import re
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
-from .const import CONF_EMAIL, CONF_ROBOT_NAME, CONF_SERIAL, DOMAIN
+from .const import (
+    CONF_EMAIL,
+    CONF_EXPERT_MOTOR_CONTROL,
+    CONF_ROBOT_NAME,
+    CONF_SERIAL,
+    DOMAIN,
+)
 
 VECTOR_HOSTNAME_RE = re.compile(r"^Vector-[A-Za-z0-9]{4,}$", re.IGNORECASE)
 HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,252}[A-Za-z0-9]$")
@@ -331,6 +342,7 @@ class VectorOptionsFlow(OptionsFlow):
         options_schema_dict: dict[Any, Any] = {
             vol.Required(CONF_HOST): str,
             vol.Optional(CONF_SERIAL): str,
+            vol.Optional(CONF_EXPERT_MOTOR_CONTROL, default=False): bool,
         }
         if has_credentials:
             options_schema_dict[vol.Optional(CONF_EMAIL)] = str
@@ -340,9 +352,15 @@ class VectorOptionsFlow(OptionsFlow):
         if user_input is not None:
             normalized, errors = self._normalize_form_data(user_input)
             if not errors:
+                options = self._options_from_normalized(normalized)
                 return self.async_create_entry(
                     title="",
-                    data=self._options_from_normalized(normalized),
+                    data={
+                        **options,
+                        CONF_EXPERT_MOTOR_CONTROL: user_input.get(
+                            CONF_EXPERT_MOTOR_CONTROL, False
+                        ) is True,
+                    },
                 )
 
         return self.async_show_form(

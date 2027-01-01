@@ -17,6 +17,7 @@ CONF_HOST = "host"
 CONF_ROBOT_NAME = "robot_name"
 CONF_SERIAL = "serial"
 CONF_EMAIL = "email"
+CONF_EXPERT_MOTOR_CONTROL = "expert_motor_control"
 
 VECTOR_NAME_PREFIX = "Vector-"
 
@@ -90,3 +91,19 @@ ATTR_PITCH_SCALAR = "pitch_scalar"
 ATTR_RGB_COLOR = "rgb_color"
 
 SAY_TEXT_FIELD_ENTITY_ID = ATTR_ENTITY_ID
+
+SERVICE_DRIVE_WHEELS = "drive_wheels"
+SERVICE_MOVE_HEAD = "move_head"
+SERVICE_MOVE_LIFT = "move_lift"
+SERVICE_STOP_ALL_MOTORS = "stop_all_motors"
+
+ATTR_LEFT_WHEEL_MMPS = "left_wheel_mmps"
+ATTR_RIGHT_WHEEL_MMPS = "right_wheel_mmps"
+ATTR_SPEED_RAD_PER_SEC = "speed_rad_per_sec"
+ATTR_DURATION = "duration"
+
+MAX_MOTOR_WHEEL_SPEED_MMPS = 50.0
+MAX_MOTOR_JOINT_SPEED_RAD_PER_SEC = 1.0
+MIN_MOTOR_DURATION_SECONDS = 0.05
+MAX_MOTOR_DURATION_SECONDS = 1.0
+MOTOR_RPC_TIMEOUT_SECONDS = 1.0
