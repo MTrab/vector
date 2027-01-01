@@ -84,7 +84,7 @@ def test_select_reads_and_writes_through_platform(
         assert entity.entity_registry_enabled_default is False
         assert entity.unique_id == f"entry_{key}"
         client.rpc.return_value = _response()
-        await vector._async_read_robot_preferences()
+        await vector._async_read_robot_preferences(client)
         assert entity.current_option == initial
 
         client.rpc.return_value = protocol.UpdateSettingsResponse(
@@ -107,7 +107,7 @@ def test_failed_preference_write_keeps_previous_state() -> None:
     async def run():
         vector, client, entities = await _platform()
         client.rpc.return_value = _response()
-        await vector._async_read_robot_preferences()
+        await vector._async_read_robot_preferences(client)
         entity = entities["locale"]
         client.rpc.return_value = protocol.UpdateSettingsResponse(
             status=protocol.ResponseStatus(code=protocol.ResponseStatus.NOT_FOUND)
@@ -135,7 +135,7 @@ def test_preference_read_and_write_are_serialized() -> None:
             return protocol.UpdateSettingsResponse(code=protocol.SETTINGS_ACCEPTED)
 
         client.rpc.side_effect = rpc
-        read = asyncio.create_task(vector._async_read_robot_preferences())
+        read = asyncio.create_task(vector._async_read_robot_preferences(client))
         await read_started.wait()
         write = asyncio.create_task(entities["locale"].async_select_option("en_us"))
         await asyncio.sleep(0)
@@ -165,7 +165,7 @@ def test_text_preferences_read_and_write_through_platform(
         assert entity.unique_id == f"entry_{field}"
         assert entity.native_min == 1
         client.rpc.return_value = _response()
-        await vector._async_read_robot_preferences()
+        await vector._async_read_robot_preferences(client)
         assert entity.native_value == initial
 
         client.rpc.return_value = protocol.UpdateSettingsResponse(
@@ -190,7 +190,7 @@ def test_invalid_text_preferences_do_not_write(field, invalid) -> None:
     async def run():
         vector, client, entities = await _platform(text=True)
         client.rpc.return_value = _response()
-        await vector._async_read_robot_preferences()
+        await vector._async_read_robot_preferences(client)
         entity = entities[field]
         with pytest.raises(ValueError):
             await entity.async_set_value(invalid)
@@ -206,7 +206,7 @@ def test_failed_text_preference_write_keeps_previous_state(field) -> None:
     async def run():
         vector, client, entities = await _platform(text=True)
         client.rpc.return_value = _response()
-        await vector._async_read_robot_preferences()
+        await vector._async_read_robot_preferences(client)
         entity = entities[field]
         client.rpc.return_value = protocol.UpdateSettingsResponse(
             status=protocol.ResponseStatus(code=protocol.ResponseStatus.NOT_FOUND)
@@ -232,7 +232,7 @@ def test_overlong_text_preference_reads_as_unknown() -> None:
                 )
             ]
         )
-        await vector._async_read_robot_preferences()
+        await vector._async_read_robot_preferences(client)
         assert entities["default_location"].native_value is None
         assert entities["time_zone"].native_value is None
 
