@@ -125,6 +125,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self.nav_map_frame: bytes | None = None
         self.nav_map_frame_updated_monotonic: float | None = None
         self._client: Any | None = None
+        self._client_lock = asyncio.Lock()
+        self._client_generation = 0
+        self._shutting_down = False
         self._robot_config: Any | None = None
         self._pyddlvector: Any | None = None
         self._messaging: Any | None = None
@@ -174,7 +177,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 client,
                 messaging,
             )
-            lifetime_stats = await self._async_read_lifetime_stats()
+            lifetime_stats = await self._async_read_lifetime_stats(client)
             if not self._initial_refresh_complete:
                 await self._async_load_initial_settings(client, messaging)
         except Exception as err:
@@ -246,6 +249,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         """Initialize runtime data and start push listener without blocking HA startup."""
         retry_delay = _INITIAL_REFRESH_RETRY_DELAY_SECONDS
         for attempt in range(1, _INITIAL_REFRESH_RETRY_ATTEMPTS + 1):
+            generation = self._client_generation
             try:
                 await asyncio.wait_for(
                     self.async_refresh(),
@@ -263,6 +267,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                     await self._async_handle_auth_failure(
                         "initial refresh",
                         err,
+                        generation=generation,
                     )
                     continue
                 _LOGGER.warning(
@@ -306,6 +311,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
 
     async def async_shutdown(self) -> None:
         """Disconnect active client resources."""
+        self._shutting_down = True
         self._motor_shutdown = True
         self._photo_shutdown = True
         self._face_shutdown = True
@@ -370,35 +376,47 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             finally:
                 self._wake_camera_restart_task = None
 
-        if self._client is None:
-            return
-        try:
-            await self._client.disconnect()
-        finally:
+        async with self._client_lock:
+            client = self._client
             self._client = None
+            if client is not None:
+                await client.disconnect()
 
     async def _async_get_client(self) -> tuple[Any, Any]:
-        if self._client is not None:
-            if self._messaging is None:
-                raise ValueError("Messaging module was not initialized")
-            return self._client, self._messaging
+        """Get or establish the single connection for this config entry."""
+        async with self._client_lock:
+            if self._shutting_down:
+                raise HomeAssistantError("Vector is shutting down")
+            if self._client is not None:
+                if self._messaging is None:
+                    raise ValueError("Messaging module was not initialized")
+                return self._client, self._messaging
 
-        pyddlvector, messaging = await self._async_get_modules()
-
-        robot_config = await self._async_get_runtime_robot_config(
-            pyddlvector, messaging
-        )
-
-        client = pyddlvector.VectorClient(
-            robot_config,
-            stub_factory=lambda channel: messaging.client.ExternalInterfaceStub(
-                channel
-            ),
-            default_timeout=_DEFAULT_TIMEOUT_SECONDS,
-        )
-        await client.connect(timeout=_DEFAULT_TIMEOUT_SECONDS)
-        self._client = client
-        return client, messaging
+            pyddlvector, messaging = await self._async_get_modules()
+            robot_config = await self._async_get_runtime_robot_config(
+                pyddlvector, messaging
+            )
+            client = pyddlvector.VectorClient(
+                robot_config,
+                stub_factory=lambda channel: messaging.client.ExternalInterfaceStub(
+                    channel
+                ),
+                default_timeout=_DEFAULT_TIMEOUT_SECONDS,
+            )
+            try:
+                await client.connect(timeout=_DEFAULT_TIMEOUT_SECONDS)
+                if self._shutting_down:
+                    raise HomeAssistantError("Vector is shutting down")
+            except (Exception, asyncio.CancelledError):
+                try:
+                    await client.disconnect()
+                except Exception:
+                    _LOGGER.debug(
+                        "Could not close failed Vector connection", exc_info=True
+                    )
+                raise
+            self._client = client
+            return client, messaging
 
     async def _async_get_modules(self) -> tuple[Any, Any]:
         if self._pyddlvector is not None and self._messaging is not None:
@@ -490,9 +508,11 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     async def _async_event_listener_loop(self) -> None:
         """Keep a persistent event stream open and push updates to entities."""
         while True:
+            generation = self._client_generation
             stream = None
             try:
                 client, messaging = await self._async_get_client()
+                generation = self._client_generation
                 stream = client.stub.EventStream(
                     messaging.protocol.EventRequest(),
                 )
@@ -590,7 +610,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 raise
             except Exception as err:
                 if _is_unauthenticated_error(err):
-                    await self._async_handle_auth_failure("event stream", err)
+                    await self._async_handle_auth_failure(
+                        "event stream", err, generation=generation
+                    )
                     continue
                 _LOGGER.warning(
                     "Vector event stream interrupted: %s",
@@ -630,13 +652,13 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         engine_build_id = str(getattr(response, "engine_build_id", "")).strip()
         return os_version or engine_build_id or None
 
-    async def _async_read_lifetime_stats(self) -> Any | None:
-        if self._pyddlvector is None or self._client is None:
+    async def _async_read_lifetime_stats(self, client: Any) -> Any | None:
+        if self._pyddlvector is None:
             return None
 
         try:
             return await self._pyddlvector.fetch_lifetime_statistics(
-                self._client,
+                client,
                 timeout=_DEFAULT_TIMEOUT_SECONDS,
             )
         except Exception as err:
@@ -1405,8 +1427,10 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     async def _async_nav_map_stream_loop(self) -> None:
         """Keep nav-map feed stream and cache latest rendered PNG frame."""
         while True:
+            generation = self._client_generation
             try:
                 client, _ = await self._async_get_client()
+                generation = self._client_generation
                 pyddlvector, _ = await self._async_get_modules()
                 if not hasattr(pyddlvector, "iter_nav_map_frames"):
                     _LOGGER.debug(
@@ -1436,7 +1460,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 raise
             except Exception as err:
                 if _is_unauthenticated_error(err):
-                    await self._async_handle_auth_failure("nav map stream", err)
+                    await self._async_handle_auth_failure(
+                        "nav map stream", err, generation=generation
+                    )
                     continue
                 details = str(err).strip()
                 if details:
@@ -1455,9 +1481,11 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     async def _async_camera_stream_loop(self) -> None:
         """Keep persistent camera feed stream and cache latest frame."""
         while True:
+            generation = self._client_generation
             stream = None
             try:
                 client, messaging = await self._async_get_client()
+                generation = self._client_generation
                 await self._async_enable_image_streaming(client, messaging)
                 stream = client.stub.CameraFeed(messaging.protocol.CameraFeedRequest())
 
@@ -1481,7 +1509,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 raise
             except Exception as err:
                 if _is_unauthenticated_error(err):
-                    await self._async_handle_auth_failure("camera stream", err)
+                    await self._async_handle_auth_failure(
+                        "camera stream", err, generation=generation
+                    )
                     continue
                 if isinstance(err, TimeoutError):
                     _LOGGER.debug(
@@ -1635,12 +1665,15 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
 
     async def _async_execute_with_auth_retry(self, source: str, operation) -> Any:
         """Execute one operation, retrying once after auth reset on 401/UNAUTHENTICATED."""
+        generation = self._client_generation
         try:
             return await operation()
         except Exception as err:
             if not _is_unauthenticated_error(err):
                 raise
-            await self._async_handle_auth_failure(source, err, apply_backoff=False)
+            await self._async_handle_auth_failure(
+                source, err, apply_backoff=False, generation=generation
+            )
             return await operation()
 
     async def _async_handle_auth_failure(
@@ -1649,7 +1682,12 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         err: Exception,
         *,
         apply_backoff: bool = True,
+        generation: int | None = None,
     ) -> None:
+        if not await self._async_reset_client(
+            clear_robot_config=True, generation=generation
+        ):
+            return
         delay = 0.0
         if apply_backoff:
             async with self._auth_backoff_lock:
@@ -1671,33 +1709,54 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 source,
                 err,
             )
-        await self._async_reset_client(clear_robot_config=True)
         if delay > 0:
             await asyncio.sleep(delay)
 
-    async def _async_reset_client(self, *, clear_robot_config: bool) -> None:
-        client = self._client
-        self._client = None
-        if self.photo_ids is not None:
-            self.photo_ids = None
-            self.async_update_listeners()
-        await self.async_cancel_audio()
-        await self.async_cancel_face_command()
-        await self.async_cancel_motor_command()
-        if clear_robot_config:
-            self._robot_config = None
-        if self._telemetry_filter is not None and hasattr(
-            self._telemetry_filter, "reset"
-        ):
-            self._telemetry_filter.reset()
+    async def _async_reset_client(
+        self, *, clear_robot_config: bool, generation: int | None = None
+    ) -> bool:
+        """Invalidate one connection without racing a new connection."""
+        async with self._client_lock:
+            if self._shutting_down or (
+                generation is not None and generation != self._client_generation
+            ):
+                return False
+            self._client_generation += 1
+            client = self._client
+            self._client = None
+            if clear_robot_config:
+                self._robot_config = None
+            if self.photo_ids is not None:
+                self.photo_ids = None
+                self.async_update_listeners()
+            if self._telemetry_filter is not None and hasattr(
+                self._telemetry_filter, "reset"
+            ):
+                self._telemetry_filter.reset()
 
-        if client is not None:
+            async def cleanup() -> None:
+                try:
+                    await self.async_cancel_audio()
+                    await self.async_cancel_face_command()
+                    await self.async_cancel_motor_command()
+                finally:
+                    if client is not None:
+                        try:
+                            await client.disconnect()
+                        except Exception:
+                            _LOGGER.debug(
+                                "Vector client disconnect during reset failed",
+                                exc_info=True,
+                            )
+
+            # Keep reset cleanup and the client lock alive if its caller is cancelled.
+            task = asyncio.create_task(cleanup())
             try:
-                await client.disconnect()
-            except Exception:
-                _LOGGER.debug(
-                    "Vector client disconnect during reset failed", exc_info=True
-                )
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                await task
+                raise
+            return True
 
     async def _async_get_runtime_robot_config(
         self, pyddlvector: Any, messaging: Any

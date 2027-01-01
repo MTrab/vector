@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.vector import coordinator
 from custom_components.vector.coordinator import (
@@ -593,6 +594,7 @@ def test_trigger_quick_action_falls_back_to_unary_path_when_stub_lacks_rpc() -> 
     import asyncio
 
     coordinator = object.__new__(VectorCoordinator)
+    coordinator._client_generation = 0
     coordinator._motor_behavior_lock = asyncio.Lock()
 
     class FakeStub:
@@ -641,6 +643,7 @@ def test_trigger_quick_action_retries_once_on_unauthenticated_error() -> None:
     import asyncio
 
     coordinator = object.__new__(VectorCoordinator)
+    coordinator._client_generation = 0
     coordinator._motor_behavior_lock = asyncio.Lock()
 
     class FakeStub:
@@ -703,6 +706,7 @@ def test_say_text_uses_behavior_control_before_sending_request() -> None:
     import asyncio
 
     coordinator = object.__new__(VectorCoordinator)
+    coordinator._client_generation = 0
     coordinator._motor_behavior_lock = asyncio.Lock()
 
     class FakeSayTextRequest:
@@ -794,6 +798,7 @@ def test_say_text_retries_after_sleep_when_control_not_granted() -> None:
     import asyncio
 
     coordinator = object.__new__(VectorCoordinator)
+    coordinator._client_generation = 0
     coordinator._motor_behavior_lock = asyncio.Lock()
     coordinator.current_activity = "sleeping"
 
@@ -939,3 +944,178 @@ def test_schedule_camera_stream_restart_on_wake_deduplicates() -> None:
             await coordinator._wake_camera_restart_task
 
     asyncio.run(_run())
+
+
+def _connection_test_coordinator(clients):
+    with patch("homeassistant.helpers.frame.report_usage"):
+        vector = VectorCoordinator(
+            Mock(), SimpleNamespace(entry_id="vector-entry", options={})
+        )
+    module = SimpleNamespace(VectorClient=Mock(side_effect=clients))
+    messaging = object()
+    vector._messaging = messaging
+    vector._pyddlvector = module
+    vector._async_get_runtime_robot_config = AsyncMock(return_value=object())
+    return vector, module, messaging
+
+
+def test_get_client_single_flight():
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect(**_kwargs):
+            started.set()
+            await release.wait()
+
+        client = SimpleNamespace(
+            connect=AsyncMock(side_effect=connect), disconnect=AsyncMock()
+        )
+        vector, module, messaging = _connection_test_coordinator([client])
+        first = asyncio.create_task(vector._async_get_client())
+        await started.wait()
+        second = asyncio.create_task(vector._async_get_client())
+        await asyncio.sleep(0)
+        assert module.VectorClient.call_count == 1
+        release.set()
+        assert await asyncio.gather(first, second) == [(client, messaging)] * 2
+        client.connect.assert_awaited_once()
+        vector._async_get_runtime_robot_config.assert_awaited_once()
+        await vector.async_shutdown()
+
+    asyncio.run(run())
+
+
+def test_cancelled_connection_is_closed_before_next_attempt():
+    async def run():
+        started = asyncio.Event()
+
+        async def connect(**_kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        first = SimpleNamespace(
+            connect=AsyncMock(side_effect=connect), disconnect=AsyncMock()
+        )
+        second = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        vector, module, messaging = _connection_test_coordinator([first, second])
+        pending = asyncio.create_task(vector._async_get_client())
+        await started.wait()
+        waiter = asyncio.create_task(vector._async_get_client())
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert await waiter == (second, messaging)
+        first.disconnect.assert_awaited_once()
+        assert module.VectorClient.call_count == 2
+        await vector.async_shutdown()
+
+    asyncio.run(run())
+
+
+def test_reset_serializes_disconnect_and_ignores_stale_generation():
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def disconnect():
+            started.set()
+            await release.wait()
+
+        first = SimpleNamespace(
+            connect=AsyncMock(), disconnect=AsyncMock(side_effect=disconnect)
+        )
+        second = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        vector, module, _ = _connection_test_coordinator([first, second])
+        await vector._async_get_client()
+        previous_generation = vector._client_generation
+        reset = asyncio.create_task(vector._async_reset_client(clear_robot_config=True))
+        await started.wait()
+        connect = asyncio.create_task(vector._async_get_client())
+        await asyncio.sleep(0)
+        assert module.VectorClient.call_count == 1
+        release.set()
+        await reset
+        assert (await connect)[0] is second
+        assert not await vector._async_reset_client(
+            clear_robot_config=True, generation=previous_generation
+        )
+        second.disconnect.assert_not_awaited()
+        await vector.async_shutdown()
+
+    asyncio.run(run())
+
+
+def test_shutdown_during_connection_cannot_publish_new_client():
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def connect(**_kwargs):
+            started.set()
+            await release.wait()
+
+        client = SimpleNamespace(
+            connect=AsyncMock(side_effect=connect), disconnect=AsyncMock()
+        )
+        vector, module, _ = _connection_test_coordinator([client])
+        pending = asyncio.create_task(vector._async_get_client())
+        await started.wait()
+        shutdown = asyncio.create_task(vector.async_shutdown())
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(HomeAssistantError, match="shutting down"):
+            await pending
+        await shutdown
+        with pytest.raises(HomeAssistantError, match="shutting down"):
+            await vector._async_get_client()
+        assert vector._client is None
+        client.disconnect.assert_awaited_once()
+        assert module.VectorClient.call_count == 1
+
+    asyncio.run(run())
+
+
+def test_lifetime_stats_uses_captured_client():
+    async def run():
+        vector, module, _ = _connection_test_coordinator([])
+        old_client = object()
+        vector._client = object()
+        module.fetch_lifetime_statistics = AsyncMock(return_value=object())
+        await vector._async_read_lifetime_stats(old_client)
+        module.fetch_lifetime_statistics.assert_awaited_once_with(
+            old_client, timeout=10.0
+        )
+
+    asyncio.run(run())
+
+
+def test_cancelled_reset_finishes_disconnect_before_reconnect():
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def disconnect():
+            started.set()
+            await release.wait()
+
+        first = SimpleNamespace(
+            connect=AsyncMock(), disconnect=AsyncMock(side_effect=disconnect)
+        )
+        second = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        vector, module, _ = _connection_test_coordinator([first, second])
+        await vector._async_get_client()
+        reset = asyncio.create_task(vector._async_reset_client(clear_robot_config=True))
+        await started.wait()
+        reset.cancel()
+        connect = asyncio.create_task(vector._async_get_client())
+        await asyncio.sleep(0)
+        assert module.VectorClient.call_count == 1
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await reset
+        assert (await connect)[0] is second
+        first.disconnect.assert_awaited_once()
+        await vector.async_shutdown()
+
+    asyncio.run(run())
