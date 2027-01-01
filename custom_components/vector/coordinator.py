@@ -149,11 +149,11 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self._cube_seen_last: dict[int, float] = {}
         self._camera_stream_task: asyncio.Task[None] | None = None
         self._nav_map_stream_task: asyncio.Task[None] | None = None
-        self._wake_enable_stream_task: asyncio.Task[None] | None = None
+        self._camera_entity_added = False
+        self._image_stream_enable_requested = False
         self._wake_camera_restart_task: asyncio.Task[None] | None = None
         self._camera_stream_lock = asyncio.Lock()
         self._nav_map_stream_lock = asyncio.Lock()
-        self._image_stream_enable_lock = asyncio.Lock()
         self._camera_frame_event = asyncio.Event()
         self._nav_map_frame_event = asyncio.Event()
         self._nav_map_listeners: set[Callable[[], None]] = set()
@@ -348,14 +348,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             finally:
                 self._event_listener_task = None
 
-        if self._camera_stream_task is not None:
-            self._camera_stream_task.cancel()
-            try:
-                await self._camera_stream_task
-            except asyncio.CancelledError:
-                pass
-            finally:
-                self._camera_stream_task = None
+        await self.async_stop_camera_stream()
 
         if self._nav_map_stream_task is not None:
             self._nav_map_stream_task.cancel()
@@ -365,24 +358,6 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 pass
             finally:
                 self._nav_map_stream_task = None
-
-        if self._wake_enable_stream_task is not None:
-            self._wake_enable_stream_task.cancel()
-            try:
-                await self._wake_enable_stream_task
-            except asyncio.CancelledError:
-                pass
-            finally:
-                self._wake_enable_stream_task = None
-
-        if self._wake_camera_restart_task is not None:
-            self._wake_camera_restart_task.cancel()
-            try:
-                await self._wake_camera_restart_task
-            except asyncio.CancelledError:
-                pass
-            finally:
-                self._wake_camera_restart_task = None
 
         async with self._client_lock:
             client = self._client
@@ -580,7 +555,6 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                                 previous_activity == "sleeping"
                                 and next_activity != "sleeping"
                             ):
-                                self._async_schedule_enable_image_streaming_on_wake()
                                 self._async_schedule_camera_stream_restart_on_wake()
                         if next_charging != self.is_charging:
                             self.is_charging = next_charging
@@ -1341,18 +1315,67 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
 
         await self._async_execute_with_auth_retry("set custom eye color", _apply)
 
+    def async_register_camera(self) -> None:
+        """Allow the enabled vision entity to request frames."""
+        self._camera_entity_added = not self._shutting_down
+
     async def async_start_camera_stream(self) -> None:
-        """Ensure persistent camera stream task is running."""
+        """Ensure persistent camera stream task is running when requested."""
         async with self._camera_stream_lock:
             if (
-                self._camera_stream_task is not None
-                and not self._camera_stream_task.done()
+                self._shutting_down
+                or not self._camera_entity_added
+                or self._camera_stream_running()
             ):
                 return
-            self._camera_stream_task = self.hass.async_create_background_task(
-                self._async_camera_stream_loop(),
-                name=f"vector_camera_stream_{self.entry.entry_id}",
-            )
+            self._start_camera_stream_task()
+
+    def _camera_stream_running(self) -> bool:
+        return (
+            self._camera_stream_task is not None and not self._camera_stream_task.done()
+        )
+
+    def _start_camera_stream_task(self) -> None:
+        self._camera_stream_task = self.hass.async_create_background_task(
+            self._async_camera_stream_loop(),
+            name=f"vector_camera_stream_{self.entry.entry_id}",
+        )
+
+    async def _async_cancel_camera_stream_task(self) -> None:
+        if self._camera_stream_task is not None:
+            self._camera_stream_task.cancel()
+            try:
+                await self._camera_stream_task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                self._camera_stream_task = None
+        self.camera_frame = None
+        self.camera_frame_updated_monotonic = None
+        self._camera_frame_event.clear()
+
+    async def async_stop_camera_stream(self) -> None:
+        """Stop the removed vision entity's stream and clear cached images."""
+        self._camera_entity_added = False
+        async with self._camera_stream_lock:
+            await self._async_cancel_camera_stream_task()
+            if self._image_stream_enable_requested:
+                self._image_stream_enable_requested = False
+                # The feed is cancelled before taking the client lock, since it
+                # may be waiting for a connection or authentication reset itself.
+                async with self._client_lock:
+                    client = self._client
+                    if client is not None:
+                        try:
+                            await client.api.enable_image_streaming(
+                                enable=False, timeout=_DEFAULT_TIMEOUT_SECONDS
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except self._pyddlvector.VectorError as err:
+                            _LOGGER.debug("Failed to disable image streaming: %s", err)
+        if self._wake_camera_restart_task is not None:
+            await self._wake_camera_restart_task
 
     async def async_get_latest_camera_frame(
         self,
@@ -1361,6 +1384,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     ) -> bytes | None:
         """Return latest JPEG frame, optionally waiting for first frame."""
         await self.async_start_camera_stream()
+        if self._shutting_down or not self._camera_entity_added:
+            return None
 
         if self.camera_frame is not None:
             return self.camera_frame
@@ -1495,7 +1520,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             stream = None
             try:
                 client, messaging = await self._async_get_client(attempt)
-                await self._async_enable_image_streaming(client, messaging)
+                await self._async_enable_image_streaming(client)
                 stream = client.stub.CameraFeed(messaging.protocol.CameraFeedRequest())
 
                 while True:
@@ -1542,52 +1567,33 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
                 if stream is not None:
                     stream.cancel()
 
-    async def _async_enable_image_streaming(self, client: Any, messaging: Any) -> None:
-        """Enable image streaming when supported by the robot stub."""
+    async def _async_enable_image_streaming(self, client: Any) -> None:
+        """Enable image streaming for an active vision camera."""
         if self.current_activity == "sleeping":
             return
 
-        if not hasattr(client.stub, "EnableImageStreaming"):
-            return
-
-        request_cls = getattr(messaging.protocol, "EnableImageStreamingRequest", None)
-        if request_cls is None:
-            return
-
-        async with self._image_stream_enable_lock:
-            if self.current_activity == "sleeping":
-                return
-
-            request_kwargs: dict[str, Any] = {"enable": True}
-            descriptor = getattr(request_cls, "DESCRIPTOR", None)
-            fields_by_name = getattr(descriptor, "fields_by_name", {})
-            if "enable_high_resolution" in fields_by_name:
-                request_kwargs["enable_high_resolution"] = False
-
-            try:
-                request = request_cls(**request_kwargs)
-                await client.rpc(
-                    "EnableImageStreaming",
-                    request,
-                    timeout=_DEFAULT_TIMEOUT_SECONDS,
-                )
-            except Exception as err:
-                _LOGGER.debug("Failed to enable image streaming: %s", err)
-
-    def _async_schedule_enable_image_streaming_on_wake(self) -> None:
-        """Schedule one image-stream enable attempt after wake transitions."""
-        if (
-            self._wake_enable_stream_task is not None
-            and not self._wake_enable_stream_task.done()
-        ):
-            return
-        self._wake_enable_stream_task = self.hass.async_create_background_task(
-            self._async_enable_image_streaming_on_wake(),
-            name=f"vector_wake_enable_stream_{self.entry.entry_id}",
-        )
+        try:
+            # Record the attempt before awaiting the RPC, so cancellation still
+            # triggers a best-effort disable when the entity is removed.
+            self._image_stream_enable_requested = True
+            await client.api.enable_image_streaming(
+                enable=True,
+                enable_high_resolution=False,
+                timeout=_DEFAULT_TIMEOUT_SECONDS,
+            )
+        except asyncio.CancelledError:
+            raise
+        except self._pyddlvector.VectorError as err:
+            _LOGGER.debug("Failed to enable image streaming: %s", err)
 
     def _async_schedule_camera_stream_restart_on_wake(self) -> None:
-        """Schedule one camera-stream restart attempt after wake transitions."""
+        """Restart an active camera stream after waking up."""
+        if (
+            self._shutting_down
+            or not self._camera_entity_added
+            or not self._camera_stream_running()
+        ):
+            return
         if (
             self._wake_camera_restart_task is not None
             and not self._wake_camera_restart_task.done()
@@ -1598,38 +1604,19 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             name=f"vector_wake_restart_camera_stream_{self.entry.entry_id}",
         )
 
-    async def _async_enable_image_streaming_on_wake(self) -> None:
-        """Try enabling image streaming once after waking up."""
-        try:
-            client, messaging = await self._async_get_client()
-            await self._async_enable_image_streaming(client, messaging)
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:
-            _LOGGER.debug("Failed scheduling wake image stream enable: %s", err)
-        finally:
-            self._wake_enable_stream_task = None
-
     async def _async_restart_camera_stream_on_wake(self) -> None:
         """Restart running camera stream task to reduce wake-to-frame latency."""
         try:
-            task = self._camera_stream_task
-            if task is None or task.done():
-                return
-
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            finally:
-                self._camera_stream_task = None
-
-            await self.async_start_camera_stream()
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:
-            _LOGGER.debug("Failed restarting camera stream on wake: %s", err)
+            async with self._camera_stream_lock:
+                if (
+                    self._shutting_down
+                    or not self._camera_entity_added
+                    or not self._camera_stream_running()
+                ):
+                    return
+                await self._async_cancel_camera_stream_task()
+                if self._camera_entity_added and not self._shutting_down:
+                    self._start_camera_stream_task()
         finally:
             self._wake_camera_restart_task = None
 

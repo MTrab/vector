@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 from custom_components.vector.camera import VectorNavMapCamera, VectorVisionCamera
 from custom_components.vector.const import CONF_HOST, CONF_ROBOT_NAME
@@ -20,8 +21,8 @@ class FakeCoordinator:
         self.nav_map_start_calls = 0
         self._nav_map_listener = None
 
-    def async_add_listener(self, update_callback):
-        del update_callback
+    def async_add_listener(self, update_callback, context=None):
+        del update_callback, context
         return lambda: None
 
     async def async_start_camera_stream(self) -> None:
@@ -110,3 +111,21 @@ def test_nav_map_camera_returns_live_frame_when_available() -> None:
 
     image = asyncio.run(entity.async_camera_image())
     assert image == b"\x89PNG\r\n\x1a\nframe"
+
+
+def test_vision_camera_stops_stream_when_removed() -> None:
+    coordinator = FakeCoordinator(activity="idle", frame=None)
+    coordinator.async_register_camera = Mock()
+    coordinator.async_stop_camera_stream = AsyncMock()
+    entry = _entry({CONF_ROBOT_NAME: "Vector-ABCD", CONF_HOST: "192.168.1.10"})
+    entity = VectorVisionCamera(coordinator, entry)
+    entity.hass = Mock()
+    entity._assets.async_prepare = AsyncMock()
+
+    async def run() -> None:
+        await entity.async_added_to_hass()
+        coordinator.async_register_camera.assert_called_once_with()
+        await entity.async_will_remove_from_hass()
+        coordinator.async_stop_camera_stream.assert_awaited_once_with()
+
+    asyncio.run(run())
