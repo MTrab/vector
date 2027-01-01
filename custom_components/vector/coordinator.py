@@ -7,6 +7,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -77,6 +78,13 @@ _STATUS_IS_CHARGING = 0x2000
 _EXCLUDED_ACTIVITY_STATUS_MASK = 0
 for _flag in EXCLUDED_ACTIVITY_STATUS_FLAGS:
     _EXCLUDED_ACTIVITY_STATUS_MASK |= _flag
+
+
+@dataclass(slots=True)
+class _ClientAttempt:
+    """Track the connection generation used by a single request."""
+
+    generation: int
 
 
 class VectorCoordinator(DataUpdateCoordinator[None]):
@@ -382,9 +390,13 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             if client is not None:
                 await client.disconnect()
 
-    async def _async_get_client(self) -> tuple[Any, Any]:
+    async def _async_get_client(
+        self, attempt: _ClientAttempt | None = None
+    ) -> tuple[Any, Any]:
         """Get or establish the single connection for this config entry."""
         async with self._client_lock:
+            if attempt is not None:
+                attempt.generation = self._client_generation
             if self._shutting_down:
                 raise HomeAssistantError("Vector is shutting down")
             if self._client is not None:
@@ -508,11 +520,10 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     async def _async_event_listener_loop(self) -> None:
         """Keep a persistent event stream open and push updates to entities."""
         while True:
-            generation = self._client_generation
+            attempt = _ClientAttempt(self._client_generation)
             stream = None
             try:
-                client, messaging = await self._async_get_client()
-                generation = self._client_generation
+                client, messaging = await self._async_get_client(attempt)
                 stream = client.stub.EventStream(
                     messaging.protocol.EventRequest(),
                 )
@@ -611,7 +622,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             except Exception as err:
                 if _is_unauthenticated_error(err):
                     await self._async_handle_auth_failure(
-                        "event stream", err, generation=generation
+                        "event stream", err, generation=attempt.generation
                     )
                     continue
                 _LOGGER.warning(
@@ -991,9 +1002,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         else:
             raise ValueError(f"Unsupported robot preference: {key}")
 
-        async def _apply() -> None:
+        async def _apply(attempt: _ClientAttempt) -> None:
             async with self._settings_lock:
-                client, _ = await self._async_get_client()
+                client, _ = await self._async_get_client(attempt)
                 pyddlvector, _ = await self._async_get_modules()
                 await pyddlvector.update_robot_preferences(
                     client,
@@ -1011,9 +1022,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         if normalized not in MASTER_VOLUME_OPTIONS:
             raise ValueError(f"Unsupported master volume option: {value}")
 
-        async def _apply() -> None:
+        async def _apply(attempt: _ClientAttempt) -> None:
             async with self._settings_lock:
-                client, _ = await self._async_get_client()
+                client, _ = await self._async_get_client(attempt)
                 pyddlvector, _ = await self._async_get_modules()
                 selected = await pyddlvector.update_master_volume(
                     client,
@@ -1043,8 +1054,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         if not (-1.0 <= pitch_scalar <= 1.0):
             raise ValueError("pitch_scalar must be between -1.0 and 1.0")
 
-        async def _apply() -> None:
-            client, messaging = await self._async_get_client()
+        async def _apply(attempt: _ClientAttempt) -> None:
+            client, messaging = await self._async_get_client(attempt)
             request_kwargs: dict[str, Any] = {
                 "text": normalized_text,
                 "use_vector_voice": bool(use_vector_voice),
@@ -1172,8 +1183,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         if intent is None:
             raise ValueError(f"Unsupported quick action: {action_key}")
 
-        async def _apply() -> None:
-            client, messaging = await self._async_get_client()
+        async def _apply(attempt: _ClientAttempt) -> None:
+            client, messaging = await self._async_get_client(attempt)
             request = messaging.protocol.AppIntentRequest(intent=intent)
             if hasattr(client.stub, "AppIntent"):
                 await client.rpc(
@@ -1289,9 +1300,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         if normalized not in EYE_COLOR_PRESET_OPTIONS:
             raise ValueError(f"Unsupported eye color preset: {value}")
 
-        async def _apply() -> None:
+        async def _apply(attempt: _ClientAttempt) -> None:
             async with self._settings_lock:
-                client, _ = await self._async_get_client()
+                client, _ = await self._async_get_client(attempt)
                 pyddlvector, _ = await self._async_get_modules()
                 selected = await pyddlvector.update_eye_color_preset(
                     client,
@@ -1311,9 +1322,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         saturation: float,
     ) -> None:
         """Update robot custom eye color and push state update."""
-        async def _apply() -> None:
+        async def _apply(attempt: _ClientAttempt) -> None:
             async with self._settings_lock:
-                client, _ = await self._async_get_client()
+                client, _ = await self._async_get_client(attempt)
                 pyddlvector, _ = await self._async_get_modules()
                 normalized_hue, normalized_saturation = (
                     await pyddlvector.update_custom_eye_color(
@@ -1427,10 +1438,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     async def _async_nav_map_stream_loop(self) -> None:
         """Keep nav-map feed stream and cache latest rendered PNG frame."""
         while True:
-            generation = self._client_generation
+            attempt = _ClientAttempt(self._client_generation)
             try:
-                client, _ = await self._async_get_client()
-                generation = self._client_generation
+                client, _ = await self._async_get_client(attempt)
                 pyddlvector, _ = await self._async_get_modules()
                 if not hasattr(pyddlvector, "iter_nav_map_frames"):
                     _LOGGER.debug(
@@ -1461,7 +1471,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             except Exception as err:
                 if _is_unauthenticated_error(err):
                     await self._async_handle_auth_failure(
-                        "nav map stream", err, generation=generation
+                        "nav map stream", err, generation=attempt.generation
                     )
                     continue
                 details = str(err).strip()
@@ -1481,11 +1491,10 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     async def _async_camera_stream_loop(self) -> None:
         """Keep persistent camera feed stream and cache latest frame."""
         while True:
-            generation = self._client_generation
+            attempt = _ClientAttempt(self._client_generation)
             stream = None
             try:
-                client, messaging = await self._async_get_client()
-                generation = self._client_generation
+                client, messaging = await self._async_get_client(attempt)
                 await self._async_enable_image_streaming(client, messaging)
                 stream = client.stub.CameraFeed(messaging.protocol.CameraFeedRequest())
 
@@ -1510,7 +1519,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             except Exception as err:
                 if _is_unauthenticated_error(err):
                     await self._async_handle_auth_failure(
-                        "camera stream", err, generation=generation
+                        "camera stream", err, generation=attempt.generation
                     )
                     continue
                 if isinstance(err, TimeoutError):
@@ -1665,16 +1674,16 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
 
     async def _async_execute_with_auth_retry(self, source: str, operation) -> Any:
         """Execute one operation, retrying once after auth reset on 401/UNAUTHENTICATED."""
-        generation = self._client_generation
+        attempt = _ClientAttempt(self._client_generation)
         try:
-            return await operation()
+            return await operation(attempt)
         except Exception as err:
             if not _is_unauthenticated_error(err):
                 raise
             await self._async_handle_auth_failure(
-                source, err, apply_backoff=False, generation=generation
+                source, err, apply_backoff=False, generation=attempt.generation
             )
-            return await operation()
+            return await operation(_ClientAttempt(self._client_generation))
 
     async def _async_handle_auth_failure(
         self,

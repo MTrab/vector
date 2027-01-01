@@ -480,7 +480,7 @@ def test_validate_connection_sets_firmware_version() -> None:
     client = object()
     messaging = object()
 
-    async def _fake_get_client():
+    async def _fake_get_client(_attempt=None):
         return client, messaging
 
     async def _fake_read_battery_state(_client, _messaging):  # type: ignore[no-untyped-def]
@@ -628,7 +628,7 @@ def test_trigger_quick_action_falls_back_to_unary_path_when_stub_lacks_rpc() -> 
     client = FakeClient()
     messaging = SimpleNamespace(protocol=FakeProtocol)
 
-    async def _fake_get_client():
+    async def _fake_get_client(_attempt=None):
         return client, messaging
 
     coordinator._async_get_client = _fake_get_client  # type: ignore[attr-defined]
@@ -686,7 +686,7 @@ def test_trigger_quick_action_retries_once_on_unauthenticated_error() -> None:
     messaging = SimpleNamespace(protocol=FakeProtocol)
     auth_failures: list[str] = []
 
-    async def _fake_get_client():
+    async def _fake_get_client(_attempt=None):
         return client, messaging
 
     async def _fake_auth_failure(source: str, err: Exception, **_kwargs):  # type: ignore[no-untyped-def]
@@ -783,7 +783,7 @@ def test_say_text_uses_behavior_control_before_sending_request() -> None:
     client = FakeClient()
     messaging = SimpleNamespace(protocol=FakeProtocol)
 
-    async def _fake_get_client():
+    async def _fake_get_client(_attempt=None):
         return client, messaging
 
     coordinator._async_get_client = _fake_get_client  # type: ignore[attr-defined]
@@ -823,7 +823,7 @@ def test_say_text_retries_after_sleep_when_control_not_granted() -> None:
     client = FakeClient()
     messaging = SimpleNamespace(protocol=FakeProtocol)
 
-    async def _fake_get_client():
+    async def _fake_get_client(_attempt=None):
         return client, messaging
 
     calls = {"attempts": 0}
@@ -1116,6 +1116,70 @@ def test_cancelled_reset_finishes_disconnect_before_reconnect():
             await reset
         assert (await connect)[0] is second
         first.disconnect.assert_awaited_once()
+        await vector.async_shutdown()
+
+    asyncio.run(run())
+
+
+def test_settings_retry_resets_client_acquired_after_waiting_for_settings_lock():
+    async def run():
+        first = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        second = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        third = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        vector, module, _ = _connection_test_coordinator([first, second, third])
+
+        async def update(client, value, **_kwargs):
+            if client is second:
+                raise RuntimeError("UNAUTHENTICATED")
+            assert client is third
+            return value
+
+        module.update_master_volume = AsyncMock(side_effect=update)
+        await vector._async_get_client()
+        async with vector._settings_lock:
+            task = asyncio.create_task(vector.async_set_master_volume("medium"))
+            await asyncio.sleep(0)
+            await vector._async_reset_client(clear_robot_config=True)
+        await task
+        assert vector.master_volume == "medium"
+        assert module.VectorClient.call_count == 3
+        second.disconnect.assert_awaited_once()
+        await vector.async_shutdown()
+
+    asyncio.run(run())
+
+
+def test_auth_retry_resets_generation_that_fails_connect_after_waiting_for_client_lock():
+    async def run():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def disconnect():
+            started.set()
+            await release.wait()
+
+        first = SimpleNamespace(
+            connect=AsyncMock(), disconnect=AsyncMock(side_effect=disconnect)
+        )
+        second = SimpleNamespace(
+            connect=AsyncMock(side_effect=RuntimeError("UNAUTHENTICATED")),
+            disconnect=AsyncMock(),
+        )
+        third = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock())
+        vector, module, _ = _connection_test_coordinator([first, second, third])
+        module.update_master_volume = AsyncMock(return_value="medium")
+        await vector._async_get_client()
+        reset = asyncio.create_task(vector._async_reset_client(clear_robot_config=True))
+        await started.wait()
+        task = asyncio.create_task(vector.async_set_master_volume("medium"))
+        await asyncio.sleep(0)
+        release.set()
+        await reset
+        await task
+        assert vector._client_generation == 2
+        second.disconnect.assert_awaited_once()
+        assert vector.master_volume == "medium"
+        assert module.VectorClient.call_count == 3
         await vector.async_shutdown()
 
     asyncio.run(run())
