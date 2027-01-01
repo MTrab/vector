@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_EMAIL, CONF_SERIAL, DOMAIN
+from .const import CONF_EMAIL, CONF_SERIAL
 from .coordinator import VectorCoordinator
 
 TO_REDACT = {
@@ -24,9 +24,14 @@ async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: ConfigEntry
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
-    entry_data = hass.data[DOMAIN][entry.entry_id]
-    coordinator: VectorCoordinator = entry_data["coordinator"]
+    runtime_data = getattr(entry, "runtime_data", None)
+    if runtime_data is None:
+        return {
+            "entry": async_redact_data(dict(entry.data), TO_REDACT),
+            "coordinator": None,
+        }
 
+    coordinator: VectorCoordinator = runtime_data["coordinator"]
     return {
         "entry": async_redact_data(dict(entry.data), TO_REDACT),
         "coordinator": {
