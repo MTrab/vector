@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import colorsys
+import logging
 import math
 from collections.abc import Callable
 from typing import Any, TypedDict
@@ -64,6 +65,7 @@ from .const import (
 )
 from .coordinator import VectorCoordinator
 
+_LOGGER = logging.getLogger(__name__)
 _SETUP_VALIDATION_TIMEOUT_SECONDS = 20.0
 
 
@@ -648,35 +650,12 @@ async def _async_config_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -
     await _async_audio_options_updated(hass, entry)
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up Vector from a config entry."""
-    coordinator = VectorCoordinator(hass, entry)
-
-    try:
-        await asyncio.wait_for(
-            coordinator.async_validate_connection(),
-            timeout=_SETUP_VALIDATION_TIMEOUT_SECONDS,
-        )
-    except TimeoutError as err:
-        await coordinator.async_shutdown()
-        raise ConfigEntryNotReady(
-            f"Timed out validating Vector connection after {_SETUP_VALIDATION_TIMEOUT_SECONDS:.0f}s"
-        ) from err
-    except Exception as err:
-        await coordinator.async_shutdown()
-        raise ConfigEntryNotReady(
-            f"Failed to validate Vector connection: {err}"
-        ) from err
-
-    entry.runtime_data = {
-        "coordinator": coordinator,
-        "start_task": None,
-        "photo_management_at_setup": coordinator.photo_management_enabled,
-        "connection_data_at_setup": dict(entry.data),
-    }
+def _register_entry_services(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: VectorCoordinator
+) -> None:
+    """Register actions for an entry after its platforms are loaded."""
     domain_data = _get_or_create_domain_data(hass)
     domain_data["coordinators"][entry.entry_id] = coordinator
-    entry.async_on_unload(entry.add_update_listener(_async_config_entry_updated))
     _sync_motor_services(hass)
     _sync_photo_service(hass)
     _sync_face_services(hass)
@@ -703,40 +682,107 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             schema=_SET_EYE_COLOR_SERVICE_SCHEMA,
         )
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
-    start_task = hass.async_create_background_task(
-        coordinator.async_start_runtime(),
-        name=f"vector_start_{entry.entry_id}",
-    )
-    entry.runtime_data["start_task"] = start_task
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Set up Vector from a config entry."""
+    coordinator = VectorCoordinator(hass, entry)
+
+    try:
+        await asyncio.wait_for(
+            coordinator.async_validate_connection(),
+            timeout=_SETUP_VALIDATION_TIMEOUT_SECONDS,
+        )
+    except asyncio.CancelledError:
+        try:
+            await coordinator.async_shutdown()
+        except Exception:
+            _LOGGER.exception("Failed to shut down Vector after cancelled setup")
+        raise
+    except TimeoutError as err:
+        await coordinator.async_shutdown()
+        raise ConfigEntryNotReady(
+            f"Timed out validating Vector connection after {_SETUP_VALIDATION_TIMEOUT_SECONDS:.0f}s"
+        ) from err
+    except Exception as err:
+        await coordinator.async_shutdown()
+        raise ConfigEntryNotReady(
+            f"Failed to validate Vector connection: {err}"
+        ) from err
+
+    entry.runtime_data = {
+        "coordinator": coordinator,
+        "start_task": None,
+        "photo_management_at_setup": coordinator.photo_management_enabled,
+        "connection_data_at_setup": dict(entry.data),
+    }
+    try:
+        # Platforms use entry.runtime_data; do not expose actions before they load.
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+        _register_entry_services(hass, entry, coordinator)
+        start_task = hass.async_create_background_task(
+            coordinator.async_start_runtime(),
+            name=f"vector_start_{entry.entry_id}",
+        )
+        entry.runtime_data["start_task"] = start_task
+        entry.async_on_unload(entry.add_update_listener(_async_config_entry_updated))
+    except (Exception, asyncio.CancelledError):
+        # Forwarding may have loaded some platforms before another one failed.
+        try:
+            if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+                _LOGGER.warning(
+                    "Some Vector platforms could not be unloaded after setup failed"
+                )
+        except Exception:
+            _LOGGER.exception("Failed to unload Vector platforms after setup failed")
+        finally:
+            try:
+                await _async_cleanup_entry(hass, entry)
+            except Exception:
+                _LOGGER.exception("Failed to clean up Vector after setup failed")
+        raise
     return True
+
+
+def _remove_entry_services(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove only this entry and retain shared services for other entries."""
+    domain_data = hass.data.get(DOMAIN)
+    if domain_data is None:
+        return
+    coordinators = domain_data["coordinators"]
+    if coordinators.pop(entry.entry_id, None) is None:
+        return
+    _sync_motor_services(hass)
+    _sync_photo_service(hass)
+    _sync_face_services(hass)
+    _sync_audio_service(hass)
+    if not coordinators:
+        hass.services.async_remove(DOMAIN, SERVICE_SAY_TEXT)
+        hass.services.async_remove(DOMAIN, SERVICE_SET_EYE_COLOR)
+        hass.data.pop(DOMAIN, None)
+
+
+async def _async_cleanup_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Stop startup before disconnecting and remove integration runtime state."""
+    _remove_entry_services(hass, entry)
+    runtime_data: VectorRuntimeData | None = entry.runtime_data
+    if runtime_data is None:
+        return
+    try:
+        start_task = runtime_data["start_task"]
+        if start_task is not None:
+            start_task.cancel()
+            await asyncio.gather(start_task, return_exceptions=True)
+    finally:
+        try:
+            await runtime_data["coordinator"].async_shutdown()
+        finally:
+            entry.runtime_data = None
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
-        runtime_data: VectorRuntimeData | None = entry.runtime_data
-        if runtime_data:
-            start_task = runtime_data.get("start_task")
-            if start_task is not None:
-                start_task.cancel()
-            coordinator = runtime_data.get("coordinator")
-            if coordinator is not None:
-                await coordinator.async_shutdown()
-            entry.runtime_data = None
-
-        domain_data = hass.data.get(DOMAIN)
-        if domain_data is not None:
-            coordinators = domain_data.get("coordinators", {})
-            coordinators.pop(entry.entry_id, None)
-            _sync_motor_services(hass)
-            _sync_photo_service(hass)
-            _sync_face_services(hass)
-            _sync_audio_service(hass)
-            if not coordinators:
-                hass.services.async_remove(DOMAIN, SERVICE_SAY_TEXT)
-                hass.services.async_remove(DOMAIN, SERVICE_SET_EYE_COLOR)
-                hass.data.pop(DOMAIN, None)
+        await _async_cleanup_entry(hass, entry)
     return unload_ok
