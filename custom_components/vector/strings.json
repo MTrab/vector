@@ -208,12 +208,8 @@
     "step": {
       "init": {
         "title": "Vector options",
-        "description": "Update connection settings for this Vector robot. Host is required. Serial is optional but recommended for stable identification and generation detection. Email and Password are only shown when cloud credentials were configured previously.",
+        "description": "Enable optional features for this Vector robot. Use Reconfigure to change connection settings.",
         "data": {
-          "host": "Robot IP address or hostname (required)",
-          "serial": "Serial number (optional)",
-          "email": "Email (DDL cloud only)",
-          "password": "Password (DDL cloud only)",
           "expert_motor_control": "Enable expert motor control",
           "photo_management": "Enable photo management",
           "face_management": "Enable face management",

@@ -19,10 +19,7 @@ class VectorEntity(CoordinatorEntity[VectorCoordinator]):
         self._entry = entry
 
     def _entry_value(self, key: str) -> str | None:
-        """Return config value, preferring options over data."""
-        option_value = self._entry.options.get(key)
-        if isinstance(option_value, str):
-            return option_value
+        """Return connection configuration."""
         data_value = self._entry.data.get(key)
         if isinstance(data_value, str):
             return data_value

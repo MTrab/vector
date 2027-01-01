@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from homeassistant.const import ATTR_ENTITY_ID, Platform
+from homeassistant.const import ATTR_ENTITY_ID, CONF_PASSWORD, Platform
 
 DOMAIN = "vector"
 PLATFORMS: list[Platform] = [
@@ -17,6 +17,7 @@ CONF_HOST = "host"
 CONF_ROBOT_NAME = "robot_name"
 CONF_SERIAL = "serial"
 CONF_EMAIL = "email"
+CONNECTION_OPTION_KEYS = (CONF_HOST, CONF_SERIAL, CONF_EMAIL, CONF_PASSWORD)
 CONF_EXPERT_MOTOR_CONTROL = "expert_motor_control"
 CONF_PHOTO_MANAGEMENT = "photo_management"
 CONF_FACE_MANAGEMENT = "face_management"
