@@ -4,27 +4,46 @@ from __future__ import annotations
 
 import asyncio
 import colorsys
+import math
+from collections.abc import Callable
 from typing import Any, TypedDict
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ConfigEntryNotReady, ServiceValidationError
-from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.exceptions import (
+    ConfigEntryNotReady,
+    HomeAssistantError,
+    ServiceValidationError,
+)
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 
-from .const import PLATFORMS
-from .coordinator import VectorCoordinator
 from .const import (
+    ATTR_DURATION,
     ATTR_DURATION_SCALAR,
+    ATTR_LEFT_WHEEL_MMPS,
     ATTR_PITCH_SCALAR,
     ATTR_RGB_COLOR,
+    ATTR_RIGHT_WHEEL_MMPS,
+    ATTR_SPEED_RAD_PER_SEC,
     ATTR_TEXT,
     ATTR_USE_VECTOR_VOICE,
     DOMAIN,
-    SERVICE_SET_EYE_COLOR,
+    MAX_MOTOR_DURATION_SECONDS,
+    MAX_MOTOR_JOINT_SPEED_RAD_PER_SEC,
+    MAX_MOTOR_WHEEL_SPEED_MMPS,
+    MIN_MOTOR_DURATION_SECONDS,
+    PLATFORMS,
+    SERVICE_DRIVE_WHEELS,
+    SERVICE_MOVE_HEAD,
+    SERVICE_MOVE_LIFT,
     SERVICE_SAY_TEXT,
+    SERVICE_SET_EYE_COLOR,
+    SERVICE_STOP_ALL_MOTORS,
 )
+from .coordinator import VectorCoordinator
 
 _SETUP_VALIDATION_TIMEOUT_SECONDS = 20.0
 
@@ -64,6 +83,53 @@ _SET_EYE_COLOR_SERVICE_SCHEMA = vol.Schema(
         vol.Optional(ATTR_DEVICE_ID): vol.Any(None, cv.string, [cv.string]),
     }
 )
+
+
+def _motor_range(minimum: float, maximum: float) -> Callable[[Any], float]:
+    def validate(value: Any) -> float:
+        if isinstance(value, bool):
+            raise vol.Invalid("Motor value must be a number")
+        try:
+            value = float(value)
+        except (TypeError, ValueError, OverflowError) as err:
+            raise vol.Invalid("Motor value must be a number") from err
+        if not math.isfinite(value) or not minimum <= value <= maximum:
+            raise vol.Invalid(f"Motor value must be between {minimum} and {maximum}")
+        return value
+
+    return validate
+
+
+_MOTOR_DURATION = _motor_range(MIN_MOTOR_DURATION_SECONDS, MAX_MOTOR_DURATION_SECONDS)
+_WHEEL_SPEED = _motor_range(-MAX_MOTOR_WHEEL_SPEED_MMPS, MAX_MOTOR_WHEEL_SPEED_MMPS)
+_JOINT_SPEED = _motor_range(
+    -MAX_MOTOR_JOINT_SPEED_RAD_PER_SEC, MAX_MOTOR_JOINT_SPEED_RAD_PER_SEC
+)
+_MOTOR_SCHEMAS = {
+    SERVICE_DRIVE_WHEELS: vol.Schema(
+        {
+            vol.Required(ATTR_DEVICE_ID): cv.string,
+            vol.Required(ATTR_LEFT_WHEEL_MMPS): _WHEEL_SPEED,
+            vol.Required(ATTR_RIGHT_WHEEL_MMPS): _WHEEL_SPEED,
+            vol.Required(ATTR_DURATION): _MOTOR_DURATION,
+        }
+    ),
+    SERVICE_MOVE_HEAD: vol.Schema(
+        {
+            vol.Required(ATTR_DEVICE_ID): cv.string,
+            vol.Required(ATTR_SPEED_RAD_PER_SEC): _JOINT_SPEED,
+            vol.Required(ATTR_DURATION): _MOTOR_DURATION,
+        }
+    ),
+    SERVICE_MOVE_LIFT: vol.Schema(
+        {
+            vol.Required(ATTR_DEVICE_ID): cv.string,
+            vol.Required(ATTR_SPEED_RAD_PER_SEC): _JOINT_SPEED,
+            vol.Required(ATTR_DURATION): _MOTOR_DURATION,
+        }
+    ),
+    SERVICE_STOP_ALL_MOTORS: vol.Schema({vol.Required(ATTR_DEVICE_ID): cv.string}),
+}
 
 
 type ServiceData = dict[str, Any]
@@ -216,6 +282,68 @@ async def _async_handle_set_eye_color_service(
         raise ServiceValidationError(f"Vector failed to set eye color: {err}") from err
 
 
+async def _async_handle_motor_service(
+    hass: HomeAssistant, service: str, call_data: ServiceData
+) -> None:
+    if service not in _MOTOR_SCHEMAS:
+        raise ServiceValidationError("Unsupported motor service")
+    device_id = _extract_device_id(call_data)
+    if not device_id:
+        raise ServiceValidationError("Select exactly one Vector device for motor control.")
+    coordinator = _resolve_target_coordinator(
+        hass=hass,
+        coordinators=_get_or_create_domain_data(hass)["coordinators"],
+        device_id=device_id,
+    )
+    if not coordinator.expert_motor_control_enabled:
+        raise ServiceValidationError("Expert motor control is disabled for this Vector")
+    try:
+        if service == SERVICE_STOP_ALL_MOTORS:
+            await coordinator.async_stop_motors()
+            return
+        fields = (
+            (ATTR_LEFT_WHEEL_MMPS, ATTR_RIGHT_WHEEL_MMPS)
+            if service == SERVICE_DRIVE_WHEELS
+            else (ATTR_SPEED_RAD_PER_SEC,)
+        )
+        await coordinator.async_run_motor_command(
+            service,
+            call_data[ATTR_DURATION],
+            {field: call_data[field] for field in fields},
+        )
+    except HomeAssistantError:
+        raise
+    except Exception as err:
+        raise HomeAssistantError(f"Vector motor command failed: {err}") from err
+
+
+def _sync_motor_services(hass: HomeAssistant) -> None:
+    coordinators = _get_or_create_domain_data(hass)["coordinators"]
+    enabled = any(coordinator.expert_motor_control_enabled for coordinator in coordinators.values())
+
+    def handler_for(service: str):
+        async def handler(call: ServiceCall) -> None:
+            await _async_handle_motor_service(hass, service, call.data)
+
+        return handler
+
+    for service, schema in _MOTOR_SCHEMAS.items():
+        registered = hass.services.has_service(DOMAIN, service)
+        if enabled and not registered:
+            hass.services.async_register(DOMAIN, service, handler_for(service), schema=schema)
+        elif not enabled and registered:
+            hass.services.async_remove(DOMAIN, service)
+
+
+async def _async_motor_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    if entry.runtime_data is None:
+        return
+    coordinator = entry.runtime_data["coordinator"]
+    if not coordinator.expert_motor_control_enabled:
+        await coordinator.async_cancel_motor_command()
+    _sync_motor_services(hass)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Vector from a config entry."""
     coordinator = VectorCoordinator(hass, entry)
@@ -242,6 +370,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     }
     domain_data = _get_or_create_domain_data(hass)
     domain_data["coordinators"][entry.entry_id] = coordinator
+    entry.async_on_unload(entry.add_update_listener(_async_motor_options_updated))
+    _sync_motor_services(hass)
 
     if not hass.services.has_service(DOMAIN, SERVICE_SAY_TEXT):
         async def _async_say_text_service(call: ServiceCall) -> None:
@@ -292,6 +422,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if domain_data is not None:
             coordinators = domain_data.get("coordinators", {})
             coordinators.pop(entry.entry_id, None)
+            _sync_motor_services(hass)
             if not coordinators:
                 hass.services.async_remove(DOMAIN, SERVICE_SAY_TEXT)
                 hass.services.async_remove(DOMAIN, SERVICE_SET_EYE_COLOR)

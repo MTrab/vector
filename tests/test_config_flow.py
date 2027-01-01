@@ -11,7 +11,12 @@ from homeassistant.const import CONF_HOST, CONF_PASSWORD
 from homeassistant.data_entry_flow import AbortFlow
 
 from custom_components.vector.config_flow import VectorConfigFlow, VectorOptionsFlow
-from custom_components.vector.const import CONF_EMAIL, CONF_ROBOT_NAME, CONF_SERIAL
+from custom_components.vector.const import (
+    CONF_EMAIL,
+    CONF_EXPERT_MOTOR_CONTROL,
+    CONF_ROBOT_NAME,
+    CONF_SERIAL,
+)
 
 
 def _user_input(**overrides: str) -> dict[str, str]:
@@ -348,6 +353,7 @@ def test_options_flow_creates_options_and_normalizes_serial() -> None:
     assert result["type"] == "create_entry"
     assert result["data"][CONF_HOST] == "vector-abcd.local"
     assert result["data"][CONF_SERIAL] == "00b2"
+    assert result["data"][CONF_EXPERT_MOTOR_CONTROL] is False
 
 
 def test_options_flow_rejects_incomplete_credentials() -> None:
@@ -438,3 +444,17 @@ def test_options_flow_shows_credentials_when_preconfigured() -> None:
     assert CONF_SERIAL in field_names
     assert CONF_EMAIL in field_names
     assert CONF_PASSWORD in field_names
+
+
+def test_options_flow_enables_expert_motor_control_explicitly() -> None:
+    entry = SimpleNamespace(
+        entry_id="entry-1", data=_user_input(), options={}, title="Vector-ABCD"
+    )
+    flow = VectorOptionsFlow()
+    flow.hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_get_known_entry=lambda _entry_id: entry)
+    )
+    flow.handler = entry.entry_id
+    result = asyncio.run(flow.async_step_init({**_user_input(), CONF_EXPERT_MOTOR_CONTROL: True}))
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_EXPERT_MOTOR_CONTROL] is True

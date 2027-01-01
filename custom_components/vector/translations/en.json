@@ -210,7 +210,11 @@
           "host": "Robot IP address or hostname (required)",
           "serial": "Serial number (optional)",
           "email": "Email (DDL cloud only)",
-          "password": "Password (DDL cloud only)"
+          "password": "Password (DDL cloud only)",
+          "expert_motor_control": "Enable expert motor control"
+        },
+        "data_description": {
+          "expert_motor_control": "Allows direct physical movement. Use only while supervising Vector on a clear floor."
         }
       }
     }
@@ -253,6 +257,74 @@
         "device_id": {
           "name": "Vector Robot",
           "description": "Target Vector device. Required when multiple Vector devices are configured."
+        }
+      }
+    },
+    "drive_wheels": {
+      "name": "Drive wheels",
+      "description": "Expert-only bounded wheel movement. Use only on a clear floor while supervising Vector.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device to control."
+        },
+        "left_wheel_mmps": {
+          "name": "Left wheel speed",
+          "description": "Signed wheel speed in mm/s (−50 to 50)."
+        },
+        "right_wheel_mmps": {
+          "name": "Right wheel speed",
+          "description": "Signed wheel speed in mm/s (−50 to 50)."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "Duration of the motor pulse, in seconds (0.05–1)."
+        }
+      }
+    },
+    "move_head": {
+      "name": "Move head",
+      "description": "Expert-only bounded head movement. Keep fingers clear.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device to control."
+        },
+        "speed_rad_per_sec": {
+          "name": "Speed",
+          "description": "Signed motor speed in radians per second (−1 to 1)."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "Duration of the motor pulse, in seconds (0.05–1)."
+        }
+      }
+    },
+    "move_lift": {
+      "name": "Move lift",
+      "description": "Expert-only bounded lift movement. Keep fingers clear.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device to control."
+        },
+        "speed_rad_per_sec": {
+          "name": "Speed",
+          "description": "Signed motor speed in radians per second (−1 to 1)."
+        },
+        "duration": {
+          "name": "Duration",
+          "description": "Duration of the motor pulse, in seconds (0.05–1)."
+        }
+      }
+    },
+    "stop_all_motors": {
+      "name": "Stop all motors",
+      "description": "Cancel the active expert command and attempt to stop Vector’s motors.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device to control."
         }
       }
     }
