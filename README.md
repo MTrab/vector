@@ -123,6 +123,33 @@ Names and IDs can be personal data. Do not copy list responses to logs or
 notifications unless appropriate. No biometric images or templates are
 downloaded by these actions. Existing face-seen events are unchanged.
 
+## Audio playback
+
+Enable **Audio playback** in each robot's integration options (disabled by
+default). Use the `vector.play_audio` action and select exactly one robot
+and a WAV file from local Home Assistant media. Only configured local media
+directories are supported; remote URLs, symlinks and other media sources
+are not read. Use only audio you have permission to play.
+
+- Uncompressed mono signed 16-bit PCM WAV, sample rate 8000–16025 Hz.
+- At most 60 seconds and 2,000,000 bytes per file.
+- Volume is an integer from 0 to 100 (default 50).
+- The action waits for the robot to report playback completion; concurrent
+  behavior commands are rejected. Disabling playback or unloading the entry
+  cancels active playback; check the robot if a connection is interrupted.
+
+Example action:
+
+```yaml
+action: vector.play_audio
+data:
+  device_id: YOUR_VECTOR_DEVICE_ID
+  media:
+    media_content_id: media-source://media_source/local/clip.wav
+    media_content_type: audio/wav
+  volume: 35
+```
+
 ## Face Recognition and Cube Events
 
 Use `vector_face_seen` as an event trigger in a Home Assistant automation. Vector

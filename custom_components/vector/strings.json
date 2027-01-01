@@ -216,12 +216,14 @@
           "password": "Password (DDL cloud only)",
           "expert_motor_control": "Enable expert motor control",
           "photo_management": "Enable photo management",
-          "face_management": "Enable face management"
+          "face_management": "Enable face management",
+          "audio_playback": "Enable audio playback"
         },
         "data_description": {
           "expert_motor_control": "Allows direct physical movement. Use only while supervising Vector on a clear floor.",
           "photo_management": "List stored photos and allow permanent deletion. No photos are downloaded.",
-          "face_management": "Allow explicit listing, enrollment, renaming and deletion of recognized faces. Enrollment requires the intended person’s consent."
+          "face_management": "Allow explicit listing, enrollment, renaming and deletion of recognized faces. Enrollment requires the intended person’s consent.",
+          "audio_playback": "Allow playing local WAV files through the robot speaker."
         }
       }
     }
@@ -406,6 +408,24 @@
         "face_id": {
           "name": "Face ID",
           "description": "An ID returned by the list faces action."
+        }
+      }
+    },
+    "play_audio": {
+      "name": "Play audio",
+      "description": "Play a local WAV file on the selected Vector.",
+      "fields": {
+        "device_id": {
+          "name": "Vector robot",
+          "description": "The Vector device to play audio on."
+        },
+        "media": {
+          "name": "Media",
+          "description": "A WAV file from local Home Assistant media."
+        },
+        "volume": {
+          "name": "Volume",
+          "description": "Playback volume from 0 to 100."
         }
       }
     }

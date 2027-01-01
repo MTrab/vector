@@ -20,6 +20,7 @@ class FakeCoordinator:
         self.expert_motor_control_enabled = entry.options.get("expert_motor_control", False)
         self.photo_management_enabled = entry.options.get("photo_management", False)
         self.face_management_enabled = entry.options.get("face_management", False)
+        self.audio_playback_enabled = entry.options.get("audio_playback", False)
         self.async_validate_connection = AsyncMock()
         self.async_shutdown = AsyncMock()
 

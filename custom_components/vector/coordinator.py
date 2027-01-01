@@ -16,6 +16,8 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    AUDIO_PLAYBACK_TIMEOUT_SECONDS,
+    CONF_AUDIO_PLAYBACK,
     CONF_EMAIL,
     CONF_EXPERT_MOTOR_CONTROL,
     CONF_FACE_MANAGEMENT,
@@ -39,6 +41,7 @@ from .const import (
     SERVICE_MOVE_LIFT,
     SERVICE_RENAME_FACE,
 )
+from .local_audio import read_local_wav
 
 _LOGGER = logging.getLogger(__name__)
 _DEFAULT_TIMEOUT_SECONDS = 10.0
@@ -146,6 +149,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self._settings_lock = asyncio.Lock()
         self._photo_lock = asyncio.Lock()
         self._photo_shutdown = False
+        self._audio_shutdown = False
+        self._audio_task: asyncio.Task[None] | None = None
         self._face_shutdown = False
         self._face_task: asyncio.Task[Any] | None = None
         self._motor_behavior_lock = asyncio.Lock()
@@ -304,6 +309,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self._motor_shutdown = True
         self._photo_shutdown = True
         self._face_shutdown = True
+        self._audio_shutdown = True
+        await self.async_cancel_audio()
         await self.async_cancel_face_command()
         await self.async_cancel_motor_command()
         # Wait for an already-dispatched photo request before disconnecting.
@@ -803,6 +810,87 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             _LOGGER.warning(
                 "Vector face management cancellation could not be confirmed"
             )
+
+    @property
+    def audio_playback_enabled(self) -> bool:
+        """Return whether local audio playback is enabled."""
+        return self.entry.options.get(CONF_AUDIO_PLAYBACK) is True
+
+    async def async_play_audio(self, media_id: str, volume: int) -> None:
+        """Read a local WAV and play it once without queuing."""
+        if not self.audio_playback_enabled or self._audio_shutdown:
+            raise ServiceValidationError("Audio playback is disabled for this Vector")
+        if self._motor_stop_unacknowledged:
+            raise ServiceValidationError(
+                "Previous motor stop was not acknowledged. Check Vector before playback."
+            )
+        if (
+            self._motor_behavior_lock.locked()
+            or self._motor_stop_lock.locked()
+            or self._audio_task is not None
+        ):
+            raise ServiceValidationError("Vector already has a motor or behavior command")
+        client = self._client
+        module = self._pyddlvector
+        if client is None or module is None or not client.connected:
+            raise HomeAssistantError("Vector is not connected")
+
+        async def play() -> None:
+            try:
+                async with asyncio.timeout(_DEFAULT_TIMEOUT_SECONDS):
+                    audio = await self.hass.async_add_executor_job(
+                        read_local_wav,
+                        dict(self.hass.config.media_dirs),
+                        media_id,
+                        module.MAX_AUDIO_BYTES,
+                    )
+            except TimeoutError:
+                raise HomeAssistantError("Timed out reading local WAV file") from None
+            if (
+                not self.audio_playback_enabled
+                or self._audio_shutdown
+                or client is not self._client
+                or not client.connected
+            ):
+                raise ServiceValidationError("Audio playback was cancelled")
+            await module.play_audio(
+                client, audio, volume=volume, timeout=AUDIO_PLAYBACK_TIMEOUT_SECONDS
+            )
+
+        async with self._motor_behavior_lock:
+            task = asyncio.create_task(play())
+            self._audio_task = task
+            try:
+                await task
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                raise ServiceValidationError("Audio playback was cancelled") from None
+            except HomeAssistantError:
+                raise
+            except module.VectorProtocolError as err:
+                raise ServiceValidationError(str(err)) from None
+            except Exception:  # noqa: BLE001 - avoid leaking SDK failure details.
+                raise HomeAssistantError(
+                    "Vector audio playback failed. Check the robot connection and WAV format."
+                ) from None
+            finally:
+                self._audio_task = None
+
+    async def async_cancel_audio(self) -> None:
+        """Cancel pending playback and await the SDK's bounded cleanup."""
+        task = self._audio_task
+        if task is None or task.done():
+            return
+        if not task.cancelling():
+            task.cancel()
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        except Exception:  # noqa: BLE001 - keep shutdown safe.
+            _LOGGER.warning("Vector audio cancellation could not be confirmed")
 
     async def _async_read_master_volume(self) -> str | None:
         if self._pyddlvector is None or self._client is None:
@@ -1593,6 +1681,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         if self.photo_ids is not None:
             self.photo_ids = None
             self.async_update_listeners()
+        await self.async_cancel_audio()
         await self.async_cancel_face_command()
         await self.async_cancel_motor_command()
         if clear_robot_config:
