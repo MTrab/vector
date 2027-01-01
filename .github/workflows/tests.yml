@@ -1,0 +1,58 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    name: Home Assistant integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-test.txt
+            custom_components/vector/manifest.json
+      - name: Install test dependencies
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          with open("custom_components/vector/manifest.json") as manifest:
+              requirements = json.load(manifest)["requirements"]
+          subprocess.run(
+              [sys.executable, "-m", "pip", "install", "-r", "requirements-test.txt", *requirements],
+              check=True,
+          )
+          PY
+      - name: Run integration tests
+        run: python -m pytest -q
+
+  frontend-tests:
+    name: Vector control card tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Install Playwright
+        run: npm install --prefix "$RUNNER_TEMP/vector-frontend" --no-save --package-lock=false --ignore-scripts playwright@1.62.1
+      - name: Run browser tests
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/vector-frontend/node_modules"
+          chromium_path="$(command -v google-chrome || command -v chromium)"
+          CHROMIUM_PATH="$chromium_path" node --test tests/frontend/test-vector-control-card.cjs
