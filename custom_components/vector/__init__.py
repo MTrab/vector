@@ -24,6 +24,7 @@ from .const import (
     ATTR_DURATION,
     ATTR_DURATION_SCALAR,
     ATTR_LEFT_WHEEL_MMPS,
+    ATTR_PHOTO_ID,
     ATTR_PITCH_SCALAR,
     ATTR_RGB_COLOR,
     ATTR_RIGHT_WHEEL_MMPS,
@@ -36,6 +37,7 @@ from .const import (
     MAX_MOTOR_WHEEL_SPEED_MMPS,
     MIN_MOTOR_DURATION_SECONDS,
     PLATFORMS,
+    SERVICE_DELETE_PHOTO,
     SERVICE_DRIVE_WHEELS,
     SERVICE_MOVE_HEAD,
     SERVICE_MOVE_LIFT,
@@ -53,6 +55,7 @@ class VectorRuntimeData(TypedDict):
 
     coordinator: VectorCoordinator
     start_task: asyncio.Task[None] | None
+    photo_management_at_setup: bool
 
 
 class VectorDomainData(TypedDict):
@@ -81,6 +84,20 @@ _SET_EYE_COLOR_SERVICE_SCHEMA = vol.Schema(
             )
         ),
         vol.Optional(ATTR_DEVICE_ID): vol.Any(None, cv.string, [cv.string]),
+    }
+)
+
+
+def _validate_photo_id(value: Any) -> int:
+    if type(value) is not int or not 0 <= value <= 4294967295:
+        raise vol.Invalid("Photo ID must be an integer between 0 and 4294967295")
+    return value
+
+
+_DELETE_PHOTO_SERVICE_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_DEVICE_ID): cv.string,
+        vol.Required(ATTR_PHOTO_ID): _validate_photo_id,
     }
 )
 
@@ -282,6 +299,60 @@ async def _async_handle_set_eye_color_service(
         raise ServiceValidationError(f"Vector failed to set eye color: {err}") from err
 
 
+async def _async_handle_delete_photo_service(
+    hass: HomeAssistant, call_data: ServiceData
+) -> None:
+    device_id = _extract_device_id(call_data)
+    if not device_id:
+        raise ServiceValidationError(
+            "Select exactly one Vector device to delete a photo"
+        )
+    coordinator = _resolve_target_coordinator(
+        hass=hass,
+        coordinators=_get_or_create_domain_data(hass)["coordinators"],
+        device_id=device_id,
+    )
+    try:
+        await coordinator.async_delete_photo(call_data[ATTR_PHOTO_ID])
+    except ValueError as err:
+        raise ServiceValidationError(str(err)) from err
+    except HomeAssistantError:
+        raise
+    except Exception as err:
+        raise HomeAssistantError(f"Vector photo deletion failed: {err}") from err
+
+
+def _sync_photo_service(hass: HomeAssistant) -> None:
+    coordinators = _get_or_create_domain_data(hass)["coordinators"]
+    enabled = any(
+        coordinator.photo_management_enabled for coordinator in coordinators.values()
+    )
+    registered = hass.services.has_service(DOMAIN, SERVICE_DELETE_PHOTO)
+    if enabled and not registered:
+
+        async def handler(call: ServiceCall) -> None:
+            await _async_handle_delete_photo_service(hass, call.data)
+
+        hass.services.async_register(
+            DOMAIN, SERVICE_DELETE_PHOTO, handler, schema=_DELETE_PHOTO_SERVICE_SCHEMA
+        )
+    elif not enabled and registered:
+        hass.services.async_remove(DOMAIN, SERVICE_DELETE_PHOTO)
+
+
+async def _async_photo_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    if entry.runtime_data is None:
+        return
+    coordinator = entry.runtime_data["coordinator"]
+    if (
+        coordinator.photo_management_enabled
+        != entry.runtime_data["photo_management_at_setup"]
+    ):
+        if not coordinator.photo_management_enabled:
+            _sync_photo_service(hass)
+        await hass.config_entries.async_reload(entry.entry_id)
+
+
 async def _async_handle_motor_service(
     hass: HomeAssistant, service: str, call_data: ServiceData
 ) -> None:
@@ -367,11 +438,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data = {
         "coordinator": coordinator,
         "start_task": None,
+        "photo_management_at_setup": coordinator.photo_management_enabled,
     }
     domain_data = _get_or_create_domain_data(hass)
     domain_data["coordinators"][entry.entry_id] = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_motor_options_updated))
     _sync_motor_services(hass)
+    entry.async_on_unload(entry.add_update_listener(_async_photo_options_updated))
+    _sync_photo_service(hass)
 
     if not hass.services.has_service(DOMAIN, SERVICE_SAY_TEXT):
         async def _async_say_text_service(call: ServiceCall) -> None:
@@ -423,6 +497,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             coordinators = domain_data.get("coordinators", {})
             coordinators.pop(entry.entry_id, None)
             _sync_motor_services(hass)
+            _sync_photo_service(hass)
             if not coordinators:
                 hass.services.async_remove(DOMAIN, SERVICE_SAY_TEXT)
                 hass.services.async_remove(DOMAIN, SERVICE_SET_EYE_COLOR)

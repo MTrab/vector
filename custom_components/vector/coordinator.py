@@ -19,6 +19,7 @@ from .const import (
     CONF_EMAIL,
     CONF_EXPERT_MOTOR_CONTROL,
     CONF_HOST,
+    CONF_PHOTO_MANAGEMENT,
     CONF_ROBOT_NAME,
     CONF_SERIAL,
     EXCLUDED_ACTIVITY_STATUS_FLAGS,
@@ -92,6 +93,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self.utility_features_used: int | None = None
         self.seconds_petted: int | None = None
         self.distance_moved_cm: int | None = None
+        self.photo_ids: tuple[int, ...] | None = None
         self.master_volume: str | None = None
         self.robot_preferences: dict[str, str | None] = {}
         self.eye_color_preset: str | None = None
@@ -136,6 +138,8 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         self._nav_map_frame_event = asyncio.Event()
         self._nav_map_listeners: set[Callable[[], None]] = set()
         self._settings_lock = asyncio.Lock()
+        self._photo_lock = asyncio.Lock()
+        self._photo_shutdown = False
         self._motor_behavior_lock = asyncio.Lock()
         self._motor_stop_lock = asyncio.Lock()
         self._motor_task: asyncio.Task[None] | None = None
@@ -177,6 +181,7 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
             self.seconds_petted = lifetime_stats.seconds_petted
             self.distance_moved_cm = lifetime_stats.distance_moved_cm
         self._auth_backoff_delay_seconds = _AUTH_BACKOFF_BASE_DELAY_SECONDS
+        await self._async_refresh_photo_ids(client)
 
     async def _async_load_initial_settings(self, client: Any, messaging: Any) -> None:
         """Read firmware and settings during the first successful refresh."""
@@ -289,7 +294,11 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     async def async_shutdown(self) -> None:
         """Disconnect active client resources."""
         self._motor_shutdown = True
+        self._photo_shutdown = True
         await self.async_cancel_motor_command()
+        # Wait for an already-dispatched photo request before disconnecting.
+        async with self._photo_lock:
+            self.photo_ids = None
         await super().async_shutdown()
         if self._telemetry_poll_task is not None:
             self._telemetry_poll_task.cancel()
@@ -616,6 +625,71 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
         except Exception as err:
             _LOGGER.debug("Failed to read lifetime stats: %s", err)
             return None
+
+    @property
+    def photo_management_enabled(self) -> bool:
+        """Return whether photo management is enabled for this robot."""
+        return self.entry.options.get(CONF_PHOTO_MANAGEMENT) is True
+
+    async def _async_read_photo_ids_locked(self, client: Any) -> None:
+        """Refresh IDs while holding the photo lock, without affecting telemetry."""
+        if (
+            not self.photo_management_enabled
+            or self._photo_shutdown
+            or client is not self._client
+            or self._pyddlvector is None
+        ):
+            self.photo_ids = None
+            return
+        try:
+            photo_ids = await self._pyddlvector.fetch_photo_ids(
+                client, timeout=_DEFAULT_TIMEOUT_SECONDS
+            )
+        except Exception as err:  # noqa: BLE001 - optional photo errors must not fail telemetry.
+            self.photo_ids = None
+            _LOGGER.debug("Failed to refresh Vector photos: %s", type(err).__name__)
+            return
+        if (
+            self.photo_management_enabled
+            and not self._photo_shutdown
+            and client is self._client
+        ):
+            self.photo_ids = photo_ids
+        else:
+            self.photo_ids = None
+
+    async def _async_refresh_photo_ids(self, client: Any) -> None:
+        """Serialize photo polling with deletions."""
+        if not self.photo_management_enabled or self._photo_shutdown:
+            self.photo_ids = None
+            return
+        async with self._photo_lock:
+            await self._async_read_photo_ids_locked(client)
+
+    async def async_delete_photo(self, photo_id: int) -> None:
+        """Delete a single photo once, then refresh the IDs."""
+        async with self._photo_lock:
+            if not self.photo_management_enabled or self._photo_shutdown:
+                raise ServiceValidationError(
+                    "Photo management is disabled for this Vector"
+                )
+            client = self._client
+            if client is None or self._pyddlvector is None or not client.connected:
+                raise HomeAssistantError("Vector is not connected")
+            try:
+                await self._pyddlvector.delete_photo(
+                    client, photo_id, timeout=_DEFAULT_TIMEOUT_SECONDS
+                )
+            except (Exception, asyncio.CancelledError):
+                # A failed or cancelled response may not mean that no deletion occurred.
+                self.photo_ids = None
+                self.async_update_listeners()
+                raise
+            self.photo_ids = None
+            try:
+                await self._async_read_photo_ids_locked(client)
+            finally:
+                self.async_update_listeners()
 
     async def _async_read_master_volume(self) -> str | None:
         if self._pyddlvector is None or self._client is None:
@@ -1403,6 +1477,9 @@ class VectorCoordinator(DataUpdateCoordinator[None]):
     async def _async_reset_client(self, *, clear_robot_config: bool) -> None:
         client = self._client
         self._client = None
+        if self.photo_ids is not None:
+            self.photo_ids = None
+            self.async_update_listeners()
         await self.async_cancel_motor_command()
         if clear_robot_config:
             self._robot_config = None

@@ -149,3 +149,21 @@ stop_all_motors:
       selector:
         device:
           integration: vector
+
+delete_photo:
+  name: Delete photo
+  description: Permanently delete a stored photo from the selected Vector.
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: vector
+    photo_id:
+      required: true
+      selector:
+        number:
+          min: 0
+          max: 4294967295
+          step: 1
+          mode: box
