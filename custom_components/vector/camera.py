@@ -115,4 +115,4 @@ class VectorNavMapCamera(VectorEntity, Camera):
         """Return latest nav map PNG frame bytes."""
         del width, height
 
-        return await self.coordinator.async_get_latest_nav_map_frame(wait_timeout=None)
+        return await self.coordinator.async_get_latest_nav_map_frame()

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from custom_components.vector.camera import VectorNavMapCamera, VectorVisionCamera
 from custom_components.vector.const import CONF_HOST, CONF_ROBOT_NAME
+from custom_components.vector.coordinator import VectorCoordinator
 
 
 class FakeCoordinator:
@@ -96,12 +97,18 @@ def test_nav_map_camera_entity_disabled_by_default() -> None:
 
 
 def test_nav_map_camera_returns_none_when_no_frame() -> None:
-    coordinator = FakeCoordinator(activity="idle", frame=None)
-    entry = _entry({CONF_ROBOT_NAME: "Vector-ABCD", CONF_HOST: "192.168.1.10"})
-    entity = VectorNavMapCamera(coordinator, entry)
+    async def run() -> None:
+        entry = _entry({CONF_ROBOT_NAME: "Vector-ABCD", CONF_HOST: "192.168.1.10"})
+        with patch("homeassistant.helpers.frame.report_usage"):
+            coordinator = VectorCoordinator(Mock(), entry)
+        coordinator.async_start_nav_map_stream = AsyncMock()
+        entity = VectorNavMapCamera(coordinator, entry)
 
-    image = asyncio.run(entity.async_camera_image())
-    assert image is None
+        async with asyncio.timeout(3):
+            assert await entity.async_camera_image() is None
+        coordinator.async_start_nav_map_stream.assert_awaited_once()
+
+    asyncio.run(run())
 
 
 def test_nav_map_camera_returns_live_frame_when_available() -> None:
